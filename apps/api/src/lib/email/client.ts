@@ -1,24 +1,27 @@
 /**
- * Resend email client singleton and theme utilities
+ * Resend email client and theme utilities.
+ * In CF Workers, the API key is passed per-request rather than read from process.env.
  */
 import { Resend } from 'resend';
 
 // =============================================================================
-// RESEND CLIENT SINGLETON
+// RESEND CLIENT
 // =============================================================================
 
 let resendClient: Resend | null = null;
+let lastApiKey: string | undefined;
 
 /**
- * Get or create the Resend client singleton
+ * Get or create the Resend client.
+ * Re-creates if the API key changes (shouldn't happen in practice).
  */
-export function getResend(): Resend {
-  if (!resendClient) {
-    const apiKey = process.env.RESEND_API_KEY;
-    if (!apiKey) {
-      throw new Error('RESEND_API_KEY environment variable is not set');
-    }
+export function getResend(apiKey?: string): Resend {
+  if (!apiKey) {
+    throw new Error('RESEND_API_KEY is not set');
+  }
+  if (!resendClient || lastApiKey !== apiKey) {
     resendClient = new Resend(apiKey);
+    lastApiKey = apiKey;
   }
   return resendClient;
 }
@@ -27,9 +30,6 @@ export function getResend(): Resend {
 // THEME COLORS
 // =============================================================================
 
-/**
- * Theme color mapping (colorTheme string -> hex color)
- */
 export const THEME_COLOR_MAP: Record<string, string> = {
   ocean: '#3b82f6',
   forest: '#16a34a',
@@ -41,11 +41,8 @@ export const THEME_COLOR_MAP: Record<string, string> = {
   default: '#1f2937',
 };
 
-/**
- * Get hex color from theme name
- */
 export function getThemeHexColor(colorTheme?: string): string {
-  const defaultColor = '#3b82f6'; // ocean blue
+  const defaultColor = '#3b82f6';
   if (!colorTheme) return defaultColor;
   return THEME_COLOR_MAP[colorTheme] ?? defaultColor;
 }
@@ -54,16 +51,10 @@ export function getThemeHexColor(colorTheme?: string): string {
 // EMAIL CONFIGURATION HELPERS
 // =============================================================================
 
-/**
- * Get the from email address
- */
-export function getFromEmail(): string {
-  return process.env.FROM_EMAIL || 'Open Sunsama <noreply@opensunsama.com>';
+export function getFromEmail(fromEmail?: string): string {
+  return fromEmail || 'Open Sunsama <noreply@opensunsama.com>';
 }
 
-/**
- * Get the frontend URL
- */
-export function getFrontendUrl(): string {
-  return process.env.FRONTEND_URL || 'http://localhost:3000';
+export function getFrontendUrl(frontendUrl?: string): string {
+  return frontendUrl || 'http://localhost:3000';
 }

@@ -4,19 +4,10 @@
  */
 
 import type { Context, MiddlewareHandler } from 'hono';
-import { getDb, eq, and, apiKeys } from '@open-sunsama/database';
+import { eq, and, apiKeys } from '@open-sunsama/database';
 import { AuthenticationError, verifyApiKey } from '@open-sunsama/utils';
 import { verifyToken } from '../lib/jwt.js';
-
-/**
- * Extended context variables for authenticated requests
- */
-export interface AuthVariables {
-  userId: string;
-  authMethod: 'jwt' | 'api-key';
-  apiKeyId?: string;
-  apiKeyScopes?: string[];
-}
+import type { AppEnv } from '../types/env.js';
 
 /**
  * Extract the Bearer token from Authorization header
@@ -39,7 +30,7 @@ function extractApiKey(c: Context): string | null {
  * JWT authentication middleware
  * Verifies JWT tokens from the Authorization header
  */
-export const jwtAuth: MiddlewareHandler<{ Variables: AuthVariables }> = async (c, next) => {
+export const jwtAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
   const token = extractBearerToken(c.req.header('Authorization'));
   
   if (!token) {
@@ -47,7 +38,7 @@ export const jwtAuth: MiddlewareHandler<{ Variables: AuthVariables }> = async (c
   }
 
   try {
-    const { userId } = verifyToken(token);
+    const { userId } = await verifyToken(token, c.env.JWT_SECRET);
     c.set('userId', userId);
     c.set('authMethod', 'jwt');
     await next();
@@ -63,14 +54,14 @@ export const jwtAuth: MiddlewareHandler<{ Variables: AuthVariables }> = async (c
  * API key authentication middleware
  * Verifies API keys from the X-API-Key header
  */
-export const apiKeyAuth: MiddlewareHandler<{ Variables: AuthVariables }> = async (c, next) => {
+export const apiKeyAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
   const apiKey = extractApiKey(c);
   
   if (!apiKey) {
     throw new AuthenticationError('X-API-Key header required');
   }
 
-  const db = getDb();
+  const db = c.var.db;
   
   // Find all active, non-expired API keys
   const keys = await db
@@ -118,14 +109,14 @@ export const apiKeyAuth: MiddlewareHandler<{ Variables: AuthVariables }> = async
  * Supports both JWT (Bearer token) and API key authentication
  * Tries JWT first, then API key
  */
-export const auth: MiddlewareHandler<{ Variables: AuthVariables }> = async (c, next) => {
+export const auth: MiddlewareHandler<AppEnv> = async (c, next) => {
   const bearerToken = extractBearerToken(c.req.header('Authorization'));
   const apiKey = extractApiKey(c);
 
   // Try JWT authentication first
   if (bearerToken) {
     try {
-      const { userId } = verifyToken(bearerToken);
+      const { userId } = await verifyToken(bearerToken, c.env.JWT_SECRET);
       c.set('userId', userId);
       c.set('authMethod', 'jwt');
       return next();
@@ -139,7 +130,7 @@ export const auth: MiddlewareHandler<{ Variables: AuthVariables }> = async (c, n
 
   // Try API key authentication
   if (apiKey) {
-    const db = getDb();
+    const db = c.var.db;
     
     const keys = await db
       .select()
@@ -179,7 +170,7 @@ export const auth: MiddlewareHandler<{ Variables: AuthVariables }> = async (c, n
  * Creates middleware that checks if the authenticated request has required scopes
  * Only applies to API key authentication; JWT has full access
  */
-export function requireScopes(...requiredScopes: string[]): MiddlewareHandler<{ Variables: AuthVariables }> {
+export function requireScopes(...requiredScopes: string[]): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     const authMethod = c.get('authMethod');
     

@@ -1,13 +1,10 @@
 /**
  * JWT utilities for Open Sunsama API
- * Handles token signing and verification
+ * Uses jose library (Web Crypto API) for CF Workers compatibility.
+ * All functions are async since jose uses Web Crypto internally.
  */
 
-import jwt from 'jsonwebtoken';
-import type { Secret, SignOptions } from 'jsonwebtoken';
-
-const JWT_SECRET: Secret = process.env.JWT_SECRET || 'open-sunsama-dev-secret-change-in-production';
-const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
+import { SignJWT, jwtVerify, decodeJwt } from 'jose';
 
 export interface JwtPayload {
   userId: string;
@@ -16,38 +13,78 @@ export interface JwtPayload {
 }
 
 /**
- * Sign a JWT token for a user
- * @param userId - The user ID to include in the token
- * @returns The signed JWT token
+ * Encode the secret string to a Uint8Array for jose.
  */
-export function signToken(userId: string): string {
-  // Cast to any to bypass strict type checking on expiresIn
-  // The string format like '7d' is valid at runtime
-  return jwt.sign({ userId }, JWT_SECRET, {
-    expiresIn: JWT_EXPIRES_IN as string,
-  } as SignOptions);
+function getSecretKey(secret: string): Uint8Array {
+  return new TextEncoder().encode(secret);
 }
 
 /**
- * Verify and decode a JWT token
+ * Parse a duration string like '7d', '1h', '30m' into seconds.
+ */
+function parseDuration(duration: string): number {
+  const match = duration.match(/^(\d+)([smhd])$/);
+  if (!match) return 7 * 24 * 60 * 60; // default 7 days
+  const value = parseInt(match[1]!, 10);
+  switch (match[2]) {
+    case 's': return value;
+    case 'm': return value * 60;
+    case 'h': return value * 60 * 60;
+    case 'd': return value * 24 * 60 * 60;
+    default: return 7 * 24 * 60 * 60;
+  }
+}
+
+/**
+ * Sign a JWT token for a user.
+ * @param userId - The user ID to include in the token
+ * @param secret - JWT secret from environment
+ * @param expiresIn - Expiration duration string (e.g. '7d')
+ */
+export async function signToken(
+  userId: string,
+  secret: string,
+  expiresIn = '7d'
+): Promise<string> {
+  const key = getSecretKey(secret);
+  const seconds = parseDuration(expiresIn);
+
+  return new SignJWT({ userId })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setIssuedAt()
+    .setExpirationTime(Math.floor(Date.now() / 1000) + seconds)
+    .sign(key);
+}
+
+/**
+ * Verify and decode a JWT token.
  * @param token - The JWT token to verify
+ * @param secret - JWT secret from environment
  * @returns The decoded payload containing userId
  * @throws Error if token is invalid or expired
  */
-export function verifyToken(token: string): { userId: string } {
-  const decoded = jwt.verify(token, JWT_SECRET) as JwtPayload;
-  return { userId: decoded.userId };
+export async function verifyToken(
+  token: string,
+  secret: string
+): Promise<{ userId: string }> {
+  const key = getSecretKey(secret);
+  const { payload } = await jwtVerify(token, key);
+  return { userId: payload.userId as string };
 }
 
 /**
- * Decode a JWT token without verification (for debugging)
+ * Decode a JWT token without verification (for debugging).
  * @param token - The JWT token to decode
  * @returns The decoded payload or null if invalid
  */
 export function decodeToken(token: string): JwtPayload | null {
-  const decoded = jwt.decode(token);
-  if (decoded && typeof decoded === 'object' && 'userId' in decoded) {
-    return decoded as JwtPayload;
+  try {
+    const decoded = decodeJwt(token);
+    if (decoded && typeof decoded === 'object' && 'userId' in decoded) {
+      return decoded as unknown as JwtPayload;
+    }
+    return null;
+  } catch {
+    return null;
   }
-  return null;
 }

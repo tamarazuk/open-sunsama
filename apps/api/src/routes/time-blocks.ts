@@ -5,9 +5,10 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
-import { getDb, eq, and, asc, timeBlocks, tasks, users, sql } from '@open-sunsama/database';
+import { eq, and, asc, timeBlocks, tasks, users, sql } from '@open-sunsama/database';
 import { NotFoundError, uuidSchema } from '@open-sunsama/utils';
-import { auth, requireScopes, type AuthVariables } from '../middleware/auth.js';
+import { auth, requireScopes } from '../middleware/auth.js';
+import type { AppEnv } from '../types/env.js';
 import {
   createTimeBlockSchema, updateTimeBlockSchema, timeBlockFilterSchema, calculateDuration,
   quickScheduleSchema, calculateEndTime, cascadeResizeSchema, autoScheduleSchema,
@@ -111,14 +112,14 @@ function findNextAvailableSlot(
 import { publishEvent } from '../lib/websocket/index.js';
 import { calculateCascadeShifts } from '../services/time-block-cascade.js';
 
-const timeBlocksRouter = new Hono<{ Variables: AuthVariables }>();
+const timeBlocksRouter = new Hono<AppEnv>();
 timeBlocksRouter.use('*', auth);
 
 /** GET /time-blocks - List time blocks with filters */
 timeBlocksRouter.get('/', requireScopes('time-blocks:read'), zValidator('query', timeBlockFilterSchema), async (c) => {
   const userId = c.get('userId');
   const filters = c.req.valid('query');
-  const db = getDb();
+  const db = c.var.db;
   const conditions = [eq(timeBlocks.userId, userId)];
 
   if (filters.date) conditions.push(eq(timeBlocks.date, filters.date));
@@ -150,7 +151,7 @@ timeBlocksRouter.get('/', requireScopes('time-blocks:read'), zValidator('query',
 timeBlocksRouter.post('/', requireScopes('time-blocks:write'), zValidator('json', createTimeBlockSchema), async (c) => {
   const userId = c.get('userId');
   const data = c.req.valid('json');
-  const db = getDb();
+  const db = c.var.db;
 
   if (data.taskId) {
     const [task] = await db.select().from(tasks).where(and(eq(tasks.id, data.taskId), eq(tasks.userId, userId))).limit(1);
@@ -179,7 +180,7 @@ timeBlocksRouter.post('/', requireScopes('time-blocks:write'), zValidator('json'
 
   // Publish realtime event (fire and forget)
   if (newTimeBlock) {
-    publishEvent(userId, 'timeblock:created', {
+    publishEvent(c.env.WEBSOCKET_DO, userId, 'timeblock:created', {
       timeBlockId: newTimeBlock.id,
       date: newTimeBlock.date,
     });
@@ -192,7 +193,7 @@ timeBlocksRouter.post('/', requireScopes('time-blocks:write'), zValidator('json'
 timeBlocksRouter.post('/quick-schedule', requireScopes('time-blocks:write'), zValidator('json', quickScheduleSchema), async (c) => {
   const userId = c.get('userId');
   const data = c.req.valid('json');
-  const db = getDb();
+  const db = c.var.db;
 
   // Look up the task
   const [task] = await db.select().from(tasks).where(and(eq(tasks.id, data.taskId), eq(tasks.userId, userId))).limit(1);
@@ -225,7 +226,7 @@ timeBlocksRouter.post('/quick-schedule', requireScopes('time-blocks:write'), zVa
 
   // Publish realtime event (fire and forget)
   if (newTimeBlock) {
-    publishEvent(userId, 'timeblock:created', {
+    publishEvent(c.env.WEBSOCKET_DO, userId, 'timeblock:created', {
       timeBlockId: newTimeBlock.id,
       date: newTimeBlock.date,
     });
@@ -238,7 +239,7 @@ timeBlocksRouter.post('/quick-schedule', requireScopes('time-blocks:write'), zVa
 timeBlocksRouter.post('/auto-schedule', requireScopes('time-blocks:write'), zValidator('json', autoScheduleSchema), async (c) => {
   const userId = c.get('userId');
   const { taskId, currentTime } = c.req.valid('json');
-  const db = getDb();
+  const db = c.var.db;
 
   // Look up the task
   const [task] = await db.select().from(tasks).where(and(eq(tasks.id, taskId), eq(tasks.userId, userId))).limit(1);
@@ -291,7 +292,7 @@ timeBlocksRouter.post('/auto-schedule', requireScopes('time-blocks:write'), zVal
 
   // Publish realtime event (fire and forget)
   if (newTimeBlock) {
-    publishEvent(userId, 'timeblock:created', {
+    publishEvent(c.env.WEBSOCKET_DO, userId, 'timeblock:created', {
       timeBlockId: newTimeBlock.id,
       date: newTimeBlock.date,
     });
@@ -304,7 +305,7 @@ timeBlocksRouter.post('/auto-schedule', requireScopes('time-blocks:write'), zVal
 timeBlocksRouter.get('/:id', requireScopes('time-blocks:read'), zValidator('param', z.object({ id: uuidSchema })), async (c) => {
   const userId = c.get('userId');
   const { id } = c.req.valid('param');
-  const db = getDb();
+  const db = c.var.db;
 
   const [result] = await db
     .select({ timeBlock: timeBlocks, task: tasks })
@@ -322,7 +323,7 @@ timeBlocksRouter.patch('/:id', requireScopes('time-blocks:write'), zValidator('p
   const userId = c.get('userId');
   const { id } = c.req.valid('param');
   const updates = c.req.valid('json');
-  const db = getDb();
+  const db = c.var.db;
 
   const [existing] = await db.select().from(timeBlocks).where(and(eq(timeBlocks.id, id), eq(timeBlocks.userId, userId))).limit(1);
   if (!existing) throw new NotFoundError('Time block', id);
@@ -355,7 +356,7 @@ timeBlocksRouter.patch('/:id', requireScopes('time-blocks:write'), zValidator('p
 
   // Publish realtime event (fire and forget)
   if (updatedTimeBlock) {
-    publishEvent(userId, 'timeblock:updated', {
+    publishEvent(c.env.WEBSOCKET_DO, userId, 'timeblock:updated', {
       timeBlockId: updatedTimeBlock.id,
       date: updatedTimeBlock.date,
     });
@@ -369,7 +370,7 @@ timeBlocksRouter.patch('/:id/cascade-resize', requireScopes('time-blocks:write')
   const userId = c.get('userId');
   const { id } = c.req.valid('param');
   const { startTime: newStartTime, endTime: newEndTime } = c.req.valid('json');
-  const db = getDb();
+  const db = c.var.db;
 
   // Fetch the target block
   const [targetBlock] = await db.select().from(timeBlocks).where(and(eq(timeBlocks.id, id), eq(timeBlocks.userId, userId))).limit(1);
@@ -485,7 +486,7 @@ timeBlocksRouter.patch('/:id/cascade-resize', requireScopes('time-blocks:write')
 
   // Publish realtime events for all updated blocks
   for (const block of updatedBlocks) {
-    publishEvent(userId, 'timeblock:updated', {
+    publishEvent(c.env.WEBSOCKET_DO, userId, 'timeblock:updated', {
       timeBlockId: block.id,
       date: block.date,
     });
@@ -498,7 +499,7 @@ timeBlocksRouter.patch('/:id/cascade-resize', requireScopes('time-blocks:write')
 timeBlocksRouter.delete('/:id', requireScopes('time-blocks:write'), zValidator('param', z.object({ id: uuidSchema })), async (c) => {
   const userId = c.get('userId');
   const { id } = c.req.valid('param');
-  const db = getDb();
+  const db = c.var.db;
 
   const [existing] = await db.select().from(timeBlocks).where(and(eq(timeBlocks.id, id), eq(timeBlocks.userId, userId))).limit(1);
   if (!existing) throw new NotFoundError('Time block', id);
@@ -506,7 +507,7 @@ timeBlocksRouter.delete('/:id', requireScopes('time-blocks:write'), zValidator('
   await db.delete(timeBlocks).where(and(eq(timeBlocks.id, id), eq(timeBlocks.userId, userId)));
 
   // Publish realtime event (fire and forget)
-  publishEvent(userId, 'timeblock:deleted', {
+  publishEvent(c.env.WEBSOCKET_DO, userId, 'timeblock:deleted', {
     timeBlockId: id,
     date: existing.date,
   });

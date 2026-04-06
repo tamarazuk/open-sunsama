@@ -89,23 +89,26 @@ export const OUTLOOK_COLORS: Record<string, string> = {
 /**
  * Get Microsoft OAuth client ID from environment
  */
-export function getClientId(): string {
-  const clientId = process.env.MICROSOFT_CLIENT_ID;
-  if (!clientId) {
-    throw new Error('MICROSOFT_CLIENT_ID environment variable is required');
-  }
-  return clientId;
+let _clientId: string | undefined;
+let _clientSecret: string | undefined;
+
+export function setOutlookCredentials(clientId: string, clientSecret: string): void {
+  _clientId = clientId;
+  _clientSecret = clientSecret;
 }
 
-/**
- * Get Microsoft OAuth client secret from environment
- */
-export function getClientSecret(): string {
-  const clientSecret = process.env.MICROSOFT_CLIENT_SECRET;
-  if (!clientSecret) {
-    throw new Error('MICROSOFT_CLIENT_SECRET environment variable is required');
+export function getClientId(): string {
+  if (!_clientId) {
+    throw new Error('Outlook OAuth credentials not initialized. Call setOutlookCredentials() first.');
   }
-  return clientSecret;
+  return _clientId;
+}
+
+export function getClientSecret(): string {
+  if (!_clientSecret) {
+    throw new Error('Outlook OAuth credentials not initialized. Call setOutlookCredentials() first.');
+  }
+  return _clientSecret;
 }
 
 /**

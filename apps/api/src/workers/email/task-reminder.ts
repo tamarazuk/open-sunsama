@@ -2,8 +2,7 @@
  * Task reminder check handler
  * Runs every minute to check for time blocks starting soon and queue reminder emails
  */
-import type PgBoss from "pg-boss";
-import { getDb, eq, and, gte, lte } from "@open-sunsama/database";
+import { eq, and, gte, lte , type DbClient } from "@open-sunsama/database";
 import {
   users,
   timeBlocks,
@@ -11,7 +10,6 @@ import {
 } from "@open-sunsama/database/schema";
 import { toZonedTime } from "date-fns-tz";
 import { format, addMinutes } from "date-fns";
-import { getPgBoss, JOBS } from "../../lib/pgboss.js";
 
 // Payload types
 export interface TaskReminderCheckPayload {
@@ -28,10 +26,9 @@ export interface SendTaskReminderPayload {
  * Runs every minute to catch time blocks within each user's reminder window
  */
 export async function processTaskReminderCheck(
-  job: PgBoss.Job<TaskReminderCheckPayload>
+  db: DbClient,
+  sendJob: (data: SendTaskReminderPayload) => Promise<void>
 ): Promise<void> {
-  const db = getDb();
-  const boss = await getPgBoss();
   const now = new Date();
 
   // Find all users who have task reminders enabled
@@ -100,20 +97,10 @@ export async function processTaskReminderCheck(
       for (const block of upcomingBlocks) {
         // Use singletonKey to prevent duplicate reminders for the same time block
         // Include the date in the key in case the same block is rescheduled
-        await boss.send(
-          JOBS.SEND_TASK_REMINDER,
-          {
-            timeBlockId: block.id,
-            userId,
-          } as SendTaskReminderPayload,
-          {
-            singletonKey: `task-reminder-${block.id}-${block.date}`,
-            // Prevent duplicate reminders for 24 hours - ensures only one reminder per time block per day
-            // Without this, singletonKey only checks 'created'/'active' jobs, not 'completed'
-            singletonSeconds: 86400,
-            retryLimit: 3,
-          }
-        );
+        await sendJob({
+          timeBlockId: block.id,
+          userId,
+        });
         remindersQueued++;
       }
     } catch (error) {

@@ -15,7 +15,7 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { nanoid } from 'nanoid';
-import { getDb, eq, desc, releases, sql, RELEASE_PLATFORMS } from '@open-sunsama/database';
+import { eq, desc, releases, sql, RELEASE_PLATFORMS } from '@open-sunsama/database';
 import { AuthenticationError, ValidationError } from '@open-sunsama/utils';
 import {
   createReleaseSchema,
@@ -24,16 +24,17 @@ import {
   tauriUpdateParamSchema,
   TAURI_TARGET_MAP,
 } from '../validation/releases.js';
+import type { AppEnv } from '../types/env.js';
 
-const releasesRouter = new Hono();
+const releasesRouter = new Hono<AppEnv>();
 
 /**
  * Verify release secret for protected routes
  * Checks X-Release-Secret header against RELEASE_SECRET env var
  */
-async function verifyReleaseAuth(c: { req: { header: (name: string) => string | undefined } }): Promise<void> {
+async function verifyReleaseAuth(c: { req: { header: (name: string) => string | undefined }; env: { RELEASE_SECRET?: string } }): Promise<void> {
   const releaseSecret = c.req.header('X-Release-Secret');
-  const expectedSecret = process.env.RELEASE_SECRET;
+  const expectedSecret = c.env.RELEASE_SECRET;
 
   // Check release secret
   if (releaseSecret && expectedSecret && releaseSecret === expectedSecret) {
@@ -51,7 +52,7 @@ async function verifyReleaseAuth(c: { req: { header: (name: string) => string | 
 /** GET /releases - List all releases with pagination */
 releasesRouter.get('/', zValidator('query', releaseFilterSchema), async (c) => {
   const filters = c.req.valid('query');
-  const db = getDb();
+  const db = c.var.db;
 
   const offset = (filters.page - 1) * filters.limit;
 
@@ -87,7 +88,7 @@ releasesRouter.get('/', zValidator('query', releaseFilterSchema), async (c) => {
 
 /** GET /releases/latest - Get latest version for each platform */
 releasesRouter.get('/latest', async (c) => {
-  const db = getDb();
+  const db = c.var.db;
 
   // Get the latest release for each platform
   const latestReleases = await Promise.all(
@@ -128,7 +129,7 @@ releasesRouter.get('/update/:target/:current_version', zValidator('param', tauri
     return c.body(null, 204);
   }
 
-  const db = getDb();
+  const db = c.var.db;
 
   // Get the latest release for this platform
   const [latestRelease] = await db
@@ -175,7 +176,7 @@ releasesRouter.get('/update/:target/:current_version', zValidator('param', tauri
 /** GET /releases/:platform - Get latest release for specific platform */
 releasesRouter.get('/:platform', zValidator('param', platformParamSchema), async (c) => {
   const { platform } = c.req.valid('param');
-  const db = getDb();
+  const db = c.var.db;
 
   const [latestRelease] = await db
     .select()
@@ -204,7 +205,7 @@ releasesRouter.post('/', zValidator('json', createReleaseSchema), async (c) => {
   await verifyReleaseAuth(c);
 
   const data = c.req.valid('json');
-  const db = getDb();
+  const db = c.var.db;
 
   // Check if this version + platform combination already exists
   const [existing] = await db

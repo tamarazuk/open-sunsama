@@ -4,9 +4,10 @@
  */
 
 import { Hono } from 'hono';
-import { getDb, eq, users, attachments } from '@open-sunsama/database';
+import { eq, users, attachments } from '@open-sunsama/database';
 import { ValidationError, NotFoundError } from '@open-sunsama/utils';
-import { auth, type AuthVariables } from '../middleware/auth.js';
+import { auth } from '../middleware/auth.js';
+import type { AppEnv } from '../types/env.js';
 import {
   uploadToS3,
   getS3Object,
@@ -22,7 +23,7 @@ import {
   isAllowedAttachmentType,
 } from '../validation/uploads.js';
 
-const uploadsRouter = new Hono<{ Variables: AuthVariables }>();
+const uploadsRouter = new Hono<AppEnv>();
 
 /**
  * POST /uploads/avatar - Upload a user avatar
@@ -62,14 +63,14 @@ uploadsRouter.post('/avatar', auth, async (c) => {
   }
 
   // Get current user to check for existing avatar
-  const db = getDb();
+  const db = c.var.db;
   const [currentUser] = await db.select({ avatarUrl: users.avatarUrl }).from(users).where(eq(users.id, userId)).limit(1);
   const oldAvatarUrl = currentUser?.avatarUrl;
 
   // Generate unique key and upload to S3
   const key = generateUniqueKey(userId, 'avatars', file.name);
-  const buffer = Buffer.from(await file.arrayBuffer());
-  const url = await uploadToS3(key, buffer, file.type);
+  const arrayBuffer = await file.arrayBuffer();
+  const url = await uploadToS3(c.env.R2_BUCKET, key, arrayBuffer, file.type);
 
   // Update user's avatar URL in database
   await db
@@ -79,7 +80,7 @@ uploadsRouter.post('/avatar', auth, async (c) => {
 
   // Delete old avatar from S3 after successful update (fire and forget)
   if (oldAvatarUrl && oldAvatarUrl !== url) {
-    deleteFromS3ByUrl(oldAvatarUrl).catch(() => {
+    deleteFromS3ByUrl(c.env.R2_BUCKET, oldAvatarUrl).catch(() => {
       // Silently ignore deletion errors - old file will be orphaned but not critical
     });
   }
@@ -142,11 +143,11 @@ uploadsRouter.post('/attachments', auth, async (c) => {
 
   // Generate unique key and upload to S3
   const key = generateUniqueKey(userId, 'attachments', file.name);
-  const buffer = Buffer.from(await file.arrayBuffer());
-  const url = await uploadToS3(key, buffer, file.type);
+  const arrayBuffer = await file.arrayBuffer();
+  const url = await uploadToS3(c.env.R2_BUCKET, key, arrayBuffer, file.type);
 
   // Save attachment metadata to database
-  const db = getDb();
+  const db = c.var.db;
   const [attachment] = await db.insert(attachments).values({
     taskId: typeof taskId === 'string' ? taskId : null,
     userId,
@@ -178,7 +179,7 @@ uploadsRouter.get('/*', async (c) => {
   }
 
   // Fetch from S3
-  const result = await getS3Object(key);
+  const result = await getS3Object(c.env.R2_BUCKET, key);
 
   if (!result) {
     throw new NotFoundError('File', key);
@@ -222,7 +223,7 @@ uploadsRouter.delete('/*', auth, async (c) => {
   }
 
   // Delete from S3
-  await deleteFromS3(key);
+  await deleteFromS3(c.env.R2_BUCKET, key);
 
   return c.json({
     success: true,

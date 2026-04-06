@@ -3,6 +3,7 @@
   "compilerOptions": {
     "target": "ES2022",
     "lib": ["ES2022"],
+    "types": ["@cloudflare/workers-types"],
     "module": "ESNext",
     "moduleResolution": "bundler",
     "outDir": "dist",
@@ -18,5 +19,15 @@
     }
   },
   "include": ["src/**/*"],
-  "exclude": ["node_modules", "dist"]
+  "exclude": [
+    "node_modules",
+    "dist",
+    "src/index.ts",
+    "src/lib/pgboss.ts",
+    "src/workers/rollover/index.ts",
+    "src/workers/email/index.ts",
+    "src/workers/calendar-sync/index.ts",
+    "src/workers/recurring/index.ts",
+    "src/workers/index.ts"
+  ]
 }

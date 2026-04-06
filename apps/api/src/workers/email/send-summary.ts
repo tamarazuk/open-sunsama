@@ -2,8 +2,7 @@
  * Send daily summary email handler
  * Fetches user's tasks and sends the daily summary email
  */
-import type PgBoss from 'pg-boss';
-import { getDb, eq, and, isNull } from '@open-sunsama/database';
+import { eq, and, isNull , type DbClient } from '@open-sunsama/database';
 import { users, tasks } from '@open-sunsama/database/schema';
 import type { SendDailySummaryPayload } from './daily-summary.js';
 import { 
@@ -16,10 +15,10 @@ import {
  * Process a single user's daily summary email
  */
 export async function processSendDailySummary(
-  job: PgBoss.Job<SendDailySummaryPayload>
+  db: DbClient,
+  payload: SendDailySummaryPayload
 ): Promise<void> {
-  const { userId, timezone, date } = job.data;
-  const db = getDb();
+  const { userId, timezone, date } = payload;
   const startTime = Date.now();
 
   try {

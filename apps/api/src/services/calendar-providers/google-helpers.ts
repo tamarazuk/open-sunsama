@@ -56,23 +56,28 @@ export interface GoogleCalendarListResponse {
 /**
  * Get Google OAuth client ID from environment
  */
-export function getClientId(): string {
-  const clientId = process.env.GOOGLE_CLIENT_ID;
-  if (!clientId) {
-    throw new Error('GOOGLE_CLIENT_ID environment variable is required');
-  }
-  return clientId;
+// In CF Workers, these are passed via env bindings.
+// Callers should pass env.GOOGLE_CLIENT_ID / env.GOOGLE_CLIENT_SECRET directly.
+let _clientId: string | undefined;
+let _clientSecret: string | undefined;
+
+export function setGoogleCredentials(clientId: string, clientSecret: string): void {
+  _clientId = clientId;
+  _clientSecret = clientSecret;
 }
 
-/**
- * Get Google OAuth client secret from environment
- */
-export function getClientSecret(): string {
-  const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
-  if (!clientSecret) {
-    throw new Error('GOOGLE_CLIENT_SECRET environment variable is required');
+export function getClientId(): string {
+  if (!_clientId) {
+    throw new Error('Google OAuth credentials not initialized. Call setGoogleCredentials() first.');
   }
-  return clientSecret;
+  return _clientId;
+}
+
+export function getClientSecret(): string {
+  if (!_clientSecret) {
+    throw new Error('Google OAuth credentials not initialized. Call setGoogleCredentials() first.');
+  }
+  return _clientSecret;
 }
 
 /**

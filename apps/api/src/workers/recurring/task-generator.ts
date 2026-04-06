@@ -2,8 +2,7 @@
  * Recurring task generator
  * Creates new task instances from a series template
  */
-import type PgBoss from "pg-boss";
-import { getDb, eq, and, sql } from "@open-sunsama/database";
+import { eq, and, sql , type DbClient } from "@open-sunsama/database";
 import { taskSeries, tasks } from "@open-sunsama/database/schema";
 import { format } from "date-fns";
 import { publishEvent } from "../../lib/websocket/index.js";
@@ -16,10 +15,10 @@ const SERIES_DATE_UNIQUE_TARGET = sql`(series_id, scheduled_date) WHERE series_i
  * Generate a single recurring task instance
  */
 export async function processGenerateRecurringTask(
-  job: PgBoss.Job<GenerateRecurringTaskPayload>
+  db: DbClient,
+  payload: GenerateRecurringTaskPayload
 ): Promise<void> {
-  const { seriesId, targetDate, instanceNumber } = job.data;
-  const db = getDb();
+  const { seriesId, targetDate, instanceNumber } = payload;
 
   try {
     // Get the series template
@@ -93,7 +92,10 @@ export async function processGenerateRecurringTask(
 
     // Publish realtime event
     if (newTask) {
-      publishEvent(series.userId, "task:created", {
+      // TODO: publishEvent needs WEBSOCKET_DO namespace from env
+      // publishEvent(env.WEBSOCKET_DO, series.userId, "task:created", {
+      void(series.userId); // suppress unused warning temporarily
+      console.log("[Recurring] Task created:", {
         taskId: newTask.id,
         scheduledDate: newTask.scheduledDate,
       });

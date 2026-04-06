@@ -5,7 +5,6 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import {
-  getDb,
   eq,
   and,
   ne,
@@ -13,14 +12,15 @@ import {
   calendarAccounts,
 } from '@open-sunsama/database';
 import { NotFoundError } from '@open-sunsama/utils';
-import { auth, requireScopes, type AuthVariables } from '../middleware/auth.js';
+import { auth, requireScopes } from '../middleware/auth.js';
+import type { AppEnv } from '../types/env.js';
 import {
   calendarIdParamSchema,
   updateCalendarSettingsSchema,
 } from '../validation/calendar.js';
 import { publishEvent } from '../lib/websocket/index.js';
 
-const calendarsRouter = new Hono<{ Variables: AuthVariables }>();
+const calendarsRouter = new Hono<AppEnv>();
 calendarsRouter.use('*', auth);
 
 /**
@@ -32,7 +32,7 @@ calendarsRouter.get(
   requireScopes('user:read'),
   async (c) => {
     const userId = c.get('userId');
-    const db = getDb();
+    const db = c.var.db;
 
     // Fetch accounts
     const accounts = await db
@@ -92,7 +92,7 @@ calendarsRouter.patch(
     const userId = c.get('userId');
     const { id } = c.req.valid('param');
     const updates = c.req.valid('json');
-    const db = getDb();
+    const db = c.var.db;
 
     // Verify calendar belongs to user
     const [calendar] = await db
@@ -155,7 +155,7 @@ calendarsRouter.patch(
       .returning();
 
     // Publish realtime event
-    publishEvent(userId, 'calendar:updated', {
+    publishEvent(c.env.WEBSOCKET_DO, userId, 'calendar:updated', {
       calendarId: id,
       changes: Object.keys(updates),
     });

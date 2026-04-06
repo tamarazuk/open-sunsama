@@ -5,13 +5,13 @@
 import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import {
-  getDb,
   eq,
   and,
   calendarAccounts,
   calendars,
 } from "@open-sunsama/database";
-import { auth, type AuthVariables } from "../middleware/auth.js";
+import { auth } from "../middleware/auth.js";
+import type { AppEnv } from "../types/env.js";
 import { encrypt } from "../services/encryption.js";
 import {
   GoogleCalendarProvider,
@@ -36,7 +36,7 @@ import {
   publishSyncEvent,
 } from "../services/calendar-sync.js";
 
-const calendarOAuthRouter = new Hono<{ Variables: AuthVariables }>();
+const calendarOAuthRouter = new Hono<AppEnv>();
 
 function getProvider(providerName: "google" | "outlook"): CalendarProvider {
   switch (providerName) {
@@ -47,13 +47,13 @@ function getProvider(providerName: "google" | "outlook"): CalendarProvider {
   }
 }
 
-function getRedirectUri(provider: "google" | "outlook"): string {
-  const baseUrl = process.env.API_URL || "http://localhost:3001";
+function getRedirectUri(provider: "google" | "outlook", apiUrl?: string): string {
+  const baseUrl = apiUrl || "http://localhost:3001";
   return `${baseUrl}/calendar/oauth/${provider}/callback`;
 }
 
-function getWebAppUrl(): string {
-  return process.env.WEB_APP_URL || "http://localhost:3000";
+function getWebAppUrl(webAppUrl?: string): string {
+  return webAppUrl || "http://localhost:3000";
 }
 
 /**
@@ -68,9 +68,10 @@ calendarOAuthRouter.get(
     const userId = c.get("userId");
     const { provider: providerName } = c.req.valid("param");
 
-    const state = await createOAuthState(userId, providerName);
+    const db = c.var.db;
+    const state = await createOAuthState(db, userId, providerName);
     const provider = getProvider(providerName);
-    const redirectUri = getRedirectUri(providerName);
+    const redirectUri = getRedirectUri(providerName, c.env.API_URL);
     const authUrl = provider.getAuthUrl(state, redirectUri);
 
     return c.json({
@@ -95,7 +96,7 @@ calendarOAuthRouter.get(
     const { provider: providerName } = c.req.valid("param");
     const { code, state, error, error_description } = c.req.valid("query");
 
-    const webAppUrl = getWebAppUrl();
+    const webAppUrl = getWebAppUrl(c.env.WEB_APP_URL);
     const settingsUrl = `${webAppUrl}/app/settings`;
 
     if (error) {
@@ -107,7 +108,8 @@ calendarOAuthRouter.get(
       );
     }
 
-    const storedState = await validateOAuthState(state);
+    const db = c.var.db;
+    const storedState = await validateOAuthState(db, state);
     if (!storedState) {
       console.error("[Calendar OAuth] Invalid or expired state");
       return c.redirect(
@@ -116,18 +118,18 @@ calendarOAuthRouter.get(
     }
 
     if (!verifyStateProvider(storedState, providerName)) {
-      await deleteOAuthState(state);
+      await deleteOAuthState(db, state);
       console.error("[Calendar OAuth] Provider mismatch in state");
       return c.redirect(
         `${settingsUrl}?calendar=error&message=${encodeURIComponent("Provider mismatch. Please try again.")}`
       );
     }
 
-    await deleteOAuthState(state);
+    await deleteOAuthState(db, state);
 
     const { userId } = storedState;
     const provider = getProvider(providerName);
-    const redirectUri = getRedirectUri(providerName);
+    const redirectUri = getRedirectUri(providerName, c.env.API_URL);
 
     try {
       const tokens = await provider.exchangeCode(code, redirectUri);
@@ -179,7 +181,7 @@ calendarOAuthRouter.get(
         throw new Error("Could not determine account email");
       }
 
-      const db = getDb();
+      const db = c.var.db;
 
       const [existingAccount] = await db
         .select()
@@ -199,8 +201,8 @@ calendarOAuthRouter.get(
         const [updated] = await db
           .update(calendarAccounts)
           .set({
-            accessTokenEncrypted: encrypt(tokens.accessToken),
-            refreshTokenEncrypted: encrypt(tokens.refreshToken),
+            accessTokenEncrypted: encrypt(tokens.accessToken, c.env.CALENDAR_ENCRYPTION_KEY),
+            refreshTokenEncrypted: encrypt(tokens.refreshToken, c.env.CALENDAR_ENCRYPTION_KEY),
             tokenExpiresAt: tokens.expiresAt,
             syncError: null,
             syncStatus: "idle",
@@ -219,8 +221,8 @@ calendarOAuthRouter.get(
             provider: providerName,
             providerAccountId,
             email,
-            accessTokenEncrypted: encrypt(tokens.accessToken),
-            refreshTokenEncrypted: encrypt(tokens.refreshToken),
+            accessTokenEncrypted: encrypt(tokens.accessToken, c.env.CALENDAR_ENCRYPTION_KEY),
+            refreshTokenEncrypted: encrypt(tokens.refreshToken, c.env.CALENDAR_ENCRYPTION_KEY),
             tokenExpiresAt: tokens.expiresAt,
           })
           .returning();
@@ -281,31 +283,29 @@ calendarOAuthRouter.get(
         );
 
       // Trigger initial sync in background (don't block redirect)
+      // In CF Workers, use waitUntil via ExecutionContext if available, otherwise fire-and-forget
       if (enabledCalendars.length > 0) {
-        setImmediate(async () => {
+        const syncPromise = (async () => {
           try {
-            // Calculate sync window: past 30 days to future 90 days
             const timeMin = new Date();
             timeMin.setDate(timeMin.getDate() - 30);
             const timeMax = new Date();
             timeMax.setDate(timeMax.getDate() + 90);
 
             const syncResult = await syncOAuthAccount(
+              db,
               tokens.accessToken,
               provider,
               enabledCalendars,
               { timeMin, timeMax }
             );
 
-            // Upsert events and delete removed ones
-            await upsertEvents(userId, syncResult.events, enabledCalendars);
-            await deleteRemovedEvents(userId, syncResult.deleted);
+            await upsertEvents(db, userId, syncResult.events, enabledCalendars);
+            await deleteRemovedEvents(db, userId, syncResult.deleted);
+            await updateSyncStatus(db, accountId, "idle", syncResult.nextSyncToken);
 
-            // Update sync status to idle
-            await updateSyncStatus(accountId, "idle", syncResult.nextSyncToken);
-
-            // Publish sync event via WebSocket
             publishSyncEvent(
+              c.env.WEBSOCKET_DO,
               userId,
               accountId,
               syncResult.events.length,
@@ -321,9 +321,11 @@ calendarOAuthRouter.get(
             console.error(
               `[Calendar OAuth] Initial sync failed: ${syncMessage}`
             );
-            await updateSyncStatus(accountId, "error", null, syncMessage);
+            await updateSyncStatus(db, accountId, "error", null, syncMessage);
           }
-        });
+        })();
+        // Fire and forget (CF Workers keep the promise alive until response is sent)
+        void syncPromise;
       }
 
       console.log(

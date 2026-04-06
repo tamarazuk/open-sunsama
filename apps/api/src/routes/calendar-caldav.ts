@@ -4,14 +4,15 @@
  */
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
-import { getDb, eq, and, calendarAccounts, calendars } from '@open-sunsama/database';
+import { eq, and, calendarAccounts, calendars } from '@open-sunsama/database';
 import { ValidationError } from '@open-sunsama/utils';
-import { auth, type AuthVariables } from '../middleware/auth.js';
+import { auth } from '../middleware/auth.js';
+import type { AppEnv } from '../types/env.js';
 import { encrypt } from '../services/encryption.js';
 import { validateCalDavCredentials, listCalDavCalendars } from '../services/calendar-providers/icloud.js';
 import { caldavConnectSchema } from '../validation/calendar.js';
 
-const calendarCaldavRouter = new Hono<{ Variables: AuthVariables }>();
+const calendarCaldavRouter = new Hono<AppEnv>();
 calendarCaldavRouter.use('*', auth);
 
 /**
@@ -38,7 +39,7 @@ calendarCaldavRouter.post(
       });
     }
 
-    const db = getDb();
+    const db = c.var.db;
 
     // Check if account already exists for this user
     const [existingAccount] = await db
@@ -60,7 +61,7 @@ calendarCaldavRouter.post(
       const [updated] = await db
         .update(calendarAccounts)
         .set({
-          caldavPasswordEncrypted: encrypt(appPassword),
+          caldavPasswordEncrypted: encrypt(appPassword, c.env.CALENDAR_ENCRYPTION_KEY),
           caldavUrl: caldavUrl || null,
           syncError: null,
           syncStatus: 'idle',
@@ -80,7 +81,7 @@ calendarCaldavRouter.post(
           provider: 'icloud',
           providerAccountId: email, // Use email as provider account ID for iCloud
           email,
-          caldavPasswordEncrypted: encrypt(appPassword),
+          caldavPasswordEncrypted: encrypt(appPassword, c.env.CALENDAR_ENCRYPTION_KEY),
           caldavUrl: caldavUrl || null,
         })
         .returning();

@@ -5,7 +5,6 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import {
-  getDb,
   eq,
   and,
   gte,
@@ -14,13 +13,14 @@ import {
   calendars,
   calendarEvents,
 } from '@open-sunsama/database';
-import { auth, requireScopes, type AuthVariables } from '../middleware/auth.js';
+import { auth, requireScopes } from '../middleware/auth.js';
+import type { AppEnv } from '../types/env.js';
 import {
   calendarEventsQuerySchema,
   parseCalendarIds,
 } from '../validation/calendar.js';
 
-const calendarEventsRouter = new Hono<{ Variables: AuthVariables }>();
+const calendarEventsRouter = new Hono<AppEnv>();
 calendarEventsRouter.use('*', auth);
 
 /**
@@ -34,7 +34,7 @@ calendarEventsRouter.get(
   async (c) => {
     const userId = c.get('userId');
     const { from, to, calendarIds: calendarIdsParam } = c.req.valid('query');
-    const db = getDb();
+    const db = c.var.db;
 
     // Parse date range
     const fromDate = new Date(from);

@@ -3,12 +3,12 @@
  * Handles token refresh, calling provider APIs, and upserting events
  */
 import {
-  getDb,
   eq,
   and,
   calendarAccounts,
   calendars,
   calendarEvents,
+  type DbClient,
 } from '@open-sunsama/database';
 import { decrypt, encrypt } from './encryption.js';
 import {
@@ -36,7 +36,9 @@ export function getProvider(providerName: string): CalendarProvider | null {
  * Refresh OAuth tokens if expired
  */
 export async function refreshTokensIfNeeded(
-  account: { 
+  db: DbClient,
+  encryptionKey: string,
+  account: {
     id: string;
     provider: string;
     accessTokenEncrypted: string | null;
@@ -45,22 +47,21 @@ export async function refreshTokensIfNeeded(
   },
   provider: CalendarProvider
 ): Promise<string> {
-  const db = getDb();
-  let accessToken = decrypt(account.accessTokenEncrypted!);
+  let accessToken = decrypt(account.accessTokenEncrypted!, encryptionKey);
 
   if (account.tokenExpiresAt && new Date(account.tokenExpiresAt) < new Date()) {
     if (!account.refreshTokenEncrypted) {
       throw new Error('Token expired and no refresh token available');
     }
 
-    const refreshToken = decrypt(account.refreshTokenEncrypted);
+    const refreshToken = decrypt(account.refreshTokenEncrypted, encryptionKey);
     const newTokens = await provider.refreshTokens(refreshToken);
 
     await db
       .update(calendarAccounts)
       .set({
-        accessTokenEncrypted: encrypt(newTokens.accessToken),
-        refreshTokenEncrypted: encrypt(newTokens.refreshToken),
+        accessTokenEncrypted: encrypt(newTokens.accessToken, encryptionKey),
+        refreshTokenEncrypted: encrypt(newTokens.refreshToken, encryptionKey),
         tokenExpiresAt: newTokens.expiresAt,
         updatedAt: new Date(),
       })
@@ -76,6 +77,7 @@ export async function refreshTokensIfNeeded(
  * Sync events for iCloud (CalDAV) account
  */
 export async function syncICloudAccount(
+  encryptionKey: string,
   account: {
     email: string;
     caldavPasswordEncrypted: string | null;
@@ -88,7 +90,7 @@ export async function syncICloudAccount(
     throw new Error('CalDAV credentials missing');
   }
 
-  const password = decrypt(account.caldavPasswordEncrypted);
+  const password = decrypt(account.caldavPasswordEncrypted, encryptionKey);
   const credentials = {
     username: account.email,
     password,
@@ -115,12 +117,12 @@ export async function syncICloudAccount(
  * Sync events for OAuth provider (Google/Outlook)
  */
 export async function syncOAuthAccount(
+  db: DbClient,
   accessToken: string,
   provider: CalendarProvider,
   accountCalendars: Array<{ id: string; externalId: string; syncToken: string | null }>,
   syncOptions: SyncOptions
 ): Promise<{ events: ExternalEvent[]; deleted: string[]; nextSyncToken: string | null }> {
-  const db = getDb();
   let allEvents: ExternalEvent[] = [];
   let allDeleted: string[] = [];
   let nextSyncToken: string | null = null;
@@ -190,12 +192,11 @@ export async function syncOAuthAccount(
  * Delete events that were removed from the calendar
  */
 export async function deleteRemovedEvents(
+  db: DbClient,
   userId: string,
   deletedExternalIds: string[]
 ): Promise<void> {
   if (deletedExternalIds.length === 0) return;
-
-  const db = getDb();
   for (const externalId of deletedExternalIds) {
     await db
       .delete(calendarEvents)
@@ -212,11 +213,11 @@ export async function deleteRemovedEvents(
  * Upsert events to the database
  */
 export async function upsertEvents(
+  db: DbClient,
   userId: string,
   events: ExternalEvent[],
   accountCalendars: Array<{ id: string; externalId: string }>
 ): Promise<void> {
-  const db = getDb();
 
   for (const event of events) {
     const calendar = accountCalendars.find(
@@ -285,12 +286,12 @@ export async function upsertEvents(
  * Update account sync status after sync completes
  */
 export async function updateSyncStatus(
+  db: DbClient,
   accountId: string,
   status: 'idle' | 'error',
   syncToken: string | null,
   errorMessage?: string
 ): Promise<void> {
-  const db = getDb();
   await db
     .update(calendarAccounts)
     .set({
@@ -307,12 +308,13 @@ export async function updateSyncStatus(
  * Publish calendar synced event via WebSocket
  */
 export function publishSyncEvent(
+  doNamespace: DurableObjectNamespace,
   userId: string,
   accountId: string,
   eventsCount: number,
   deletedCount: number
 ): void {
-  publishEvent(userId, 'calendar:synced', {
+  publishEvent(doNamespace, userId, 'calendar:synced', {
     accountId,
     eventsCount,
     deletedCount,

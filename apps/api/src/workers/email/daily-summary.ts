@@ -2,12 +2,10 @@
  * Daily summary check handler
  * Runs every minute to detect timezones hitting 6 AM and queue daily summary jobs
  */
-import type PgBoss from "pg-boss";
-import { getDb, eq, and, isNotNull } from "@open-sunsama/database";
+import { eq, and, isNotNull , type DbClient } from "@open-sunsama/database";
 import { users, notificationPreferences } from "@open-sunsama/database/schema";
 import { toZonedTime } from "date-fns-tz";
 import { format } from "date-fns";
-import { getPgBoss, JOBS } from "../../lib/pgboss.js";
 
 // Payload types
 export interface DailySummaryCheckPayload {
@@ -25,10 +23,9 @@ export interface SendDailySummaryPayload {
  * Runs every minute to catch 6 AM in each timezone
  */
 export async function processDailySummaryCheck(
-  job: PgBoss.Job<DailySummaryCheckPayload>
+  db: DbClient,
+  sendJob: (data: SendDailySummaryPayload) => Promise<void>
 ): Promise<void> {
-  const db = getDb();
-  const boss = await getPgBoss();
   const now = new Date();
 
   // Find all unique timezones from users who have daily summary enabled
@@ -83,21 +80,11 @@ export async function processDailySummaryCheck(
       // Queue individual summary jobs for each user
       // Using singletonKey to prevent duplicate sends for the same user/date
       for (const userId of userIds) {
-        await boss.send(
-          JOBS.SEND_DAILY_SUMMARY,
-          {
-            userId,
-            timezone,
-            date: todayInTz,
-          } as SendDailySummaryPayload,
-          {
-            singletonKey: `daily-summary-${userId}-${todayInTz}`,
-            // Prevent duplicate emails for 24 hours - ensures only one email per user per day
-            // Without this, singletonKey only checks 'created'/'active' jobs, not 'completed'
-            singletonSeconds: 86400,
-            retryLimit: 3,
-          }
-        );
+        await sendJob({
+          userId,
+          timezone,
+          date: todayInTz,
+        });
         usersQueued++;
       }
 

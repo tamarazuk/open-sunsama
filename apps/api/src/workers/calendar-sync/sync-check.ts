@@ -2,11 +2,9 @@
  * Calendar sync check handler
  * Runs every 5 minutes to find accounts needing sync and queue sync jobs
  */
-import type PgBoss from 'pg-boss';
-import { getDb, and, lt, eq, or, isNull } from '@open-sunsama/database';
+import { and, lt, eq, or, isNull, type DbClient } from '@open-sunsama/database';
 import { calendarAccounts } from '@open-sunsama/database/schema';
 import { subMinutes } from 'date-fns';
-import { getPgBoss, JOBS } from '../../lib/pgboss.js';
 import { type SyncAccountPayload } from './sync-account.js';
 
 // Payload type for the scheduled check job
@@ -22,10 +20,9 @@ const SYNC_INTERVAL_MINUTES = 15;
  * Runs every 5 minutes
  */
 export async function processCalendarSyncCheck(
-  _job: PgBoss.Job<CalendarSyncCheckPayload>
+  db: DbClient,
+  sendJob: (data: SyncAccountPayload) => Promise<void>
 ): Promise<void> {
-  const db = getDb();
-  const boss = await getPgBoss();
   const now = new Date();
 
   // Find accounts that need syncing:
@@ -75,11 +72,11 @@ export async function processCalendarSyncCheck(
         })
         .where(eq(calendarAccounts.id, account.id));
 
-      await boss.send(JOBS.SYNC_CALENDAR_ACCOUNT, {
+      await sendJob({
         accountId: account.id,
         userId: account.userId,
         provider: account.provider,
-      } as SyncAccountPayload);
+      });
 
       jobsQueued++;
     } catch (error) {

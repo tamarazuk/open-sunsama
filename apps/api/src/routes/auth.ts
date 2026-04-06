@@ -5,12 +5,13 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import crypto from 'crypto';
-import { getDb, eq, users } from '@open-sunsama/database';
+import { eq, users } from '@open-sunsama/database';
 import { AuthenticationError, ConflictError, ValidationError } from '@open-sunsama/utils';
 import type { User, AuthResponse } from '@open-sunsama/types';
 import { hashPassword, comparePassword } from '../lib/password.js';
 import { signToken } from '../lib/jwt.js';
-import { auth, type AuthVariables } from '../middleware/auth.js';
+import { auth } from '../middleware/auth.js';
+import type { AppEnv } from '../types/env.js';
 import {
   registerSchema, loginSchema, updateProfileSchema, changePasswordSchema,
   requestPasswordResetSchema, resetPasswordSchema,
@@ -19,7 +20,7 @@ import { publishEvent } from '../lib/websocket/index.js';
 import { deleteFromS3ByUrl } from '../lib/s3.js';
 import { sendPasswordResetEmail, getThemeHexColor } from '../lib/email/index.js';
 
-const authRouter = new Hono<{ Variables: AuthVariables }>();
+const authRouter = new Hono<AppEnv>();
 
 /** Format user data for API response (exclude sensitive fields) */
 function formatUser(user: typeof users.$inferSelect): Omit<User, 'passwordHash'> {
@@ -33,7 +34,7 @@ function formatUser(user: typeof users.$inferSelect): Omit<User, 'passwordHash'>
 /** POST /auth/register - Create a new user account */
 authRouter.post('/register', zValidator('json', registerSchema), async (c) => {
   const { email, password, name } = c.req.valid('json');
-  const db = getDb();
+  const db = c.var.db;
 
   const existing = await db.select().from(users).where(eq(users.email, email)).limit(1);
   if (existing.length > 0) throw new ConflictError('An account with this email already exists', 'email');
@@ -42,14 +43,14 @@ authRouter.post('/register', zValidator('json', registerSchema), async (c) => {
   const [newUser] = await db.insert(users).values({ email, passwordHash, name: name || null }).returning();
   if (!newUser) throw new Error('Failed to create user');
 
-  const token = signToken(newUser.id);
+  const token = await signToken(newUser.id, c.env.JWT_SECRET, c.env.JWT_EXPIRES_IN);
   return c.json({ success: true, data: { user: formatUser(newUser) as User, token } as AuthResponse }, 201);
 });
 
 /** POST /auth/login - Authenticate a user and return a JWT token */
 authRouter.post('/login', zValidator('json', loginSchema), async (c) => {
   const { email, password } = c.req.valid('json');
-  const db = getDb();
+  const db = c.var.db;
 
   const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
   if (!user) throw new AuthenticationError('Invalid email or password');
@@ -57,7 +58,7 @@ authRouter.post('/login', zValidator('json', loginSchema), async (c) => {
   const isValid = await comparePassword(password, user.passwordHash);
   if (!isValid) throw new AuthenticationError('Invalid email or password');
 
-  const token = signToken(user.id);
+  const token = await signToken(user.id, c.env.JWT_SECRET, c.env.JWT_EXPIRES_IN);
   return c.json({ success: true, data: { user: formatUser(user) as User, token } as AuthResponse });
 });
 
@@ -69,7 +70,7 @@ authRouter.post('/logout', auth, async (c) => {
 /** GET /auth/me - Get the current authenticated user's profile */
 authRouter.get('/me', auth, async (c) => {
   const userId = c.get('userId');
-  const db = getDb();
+  const db = c.var.db;
 
   const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
   if (!user) throw new AuthenticationError('User not found');
@@ -81,7 +82,7 @@ authRouter.get('/me', auth, async (c) => {
 authRouter.patch('/me', auth, zValidator('json', updateProfileSchema), async (c) => {
   const userId = c.get('userId');
   const updates = c.req.valid('json');
-  const db = getDb();
+  const db = c.var.db;
 
   // Get current user to check for avatar changes
   let oldAvatarUrl: string | null = null;
@@ -114,14 +115,14 @@ authRouter.patch('/me', auth, zValidator('json', updateProfileSchema), async (c)
 
   // Delete old avatar from S3 if avatarUrl changed (fire and forget)
   if (oldAvatarUrl && updates.avatarUrl !== undefined && oldAvatarUrl !== updates.avatarUrl) {
-    deleteFromS3ByUrl(oldAvatarUrl).catch(() => {
+    deleteFromS3ByUrl(c.env.R2_BUCKET, oldAvatarUrl).catch(() => {
       // Silently ignore deletion errors - old file will be orphaned but not critical
     });
   }
 
   // Publish realtime event (fire and forget)
   if (changedFields.length > 0) {
-    publishEvent(userId, 'user:updated', {
+    publishEvent(c.env.WEBSOCKET_DO, userId, 'user:updated', {
       fields: changedFields,
       // Include preferences when they changed for realtime sync across devices
       preferences: changedFields.includes('preferences') ? updates.preferences : undefined,
@@ -135,7 +136,7 @@ authRouter.patch('/me', auth, zValidator('json', updateProfileSchema), async (c)
 authRouter.post('/change-password', auth, zValidator('json', changePasswordSchema), async (c) => {
   const userId = c.get('userId');
   const { currentPassword, newPassword } = c.req.valid('json');
-  const db = getDb();
+  const db = c.var.db;
 
   const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
   if (!user) throw new AuthenticationError('User not found');
@@ -152,7 +153,7 @@ authRouter.post('/change-password', auth, zValidator('json', changePasswordSchem
 /** POST /auth/request-password-reset - Request a password reset email */
 authRouter.post('/request-password-reset', zValidator('json', requestPasswordResetSchema), async (c) => {
   const { email } = c.req.valid('json');
-  const db = getDb();
+  const db = c.var.db;
 
   const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
   if (user) {
@@ -178,7 +179,7 @@ authRouter.post('/request-password-reset', zValidator('json', requestPasswordRes
 /** POST /auth/reset-password - Reset password using a valid reset token */
 authRouter.post('/reset-password', zValidator('json', resetPasswordSchema), async (c) => {
   const { token, newPassword } = c.req.valid('json');
-  const db = getDb();
+  const db = c.var.db;
 
   const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
   const [user] = await db.select().from(users).where(eq(users.passwordResetToken, tokenHash)).limit(1);

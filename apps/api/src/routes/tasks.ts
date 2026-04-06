@@ -6,7 +6,6 @@ import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import {
-  getDb,
   eq,
   and,
   lt,
@@ -20,7 +19,8 @@ import {
 } from "@open-sunsama/database";
 import { users, rolloverLogs } from "@open-sunsama/database/schema";
 import { NotFoundError, uuidSchema } from "@open-sunsama/utils";
-import { auth, requireScopes, type AuthVariables } from "../middleware/auth.js";
+import { auth, requireScopes } from "../middleware/auth.js";
+import type { AppEnv } from "../types/env.js";
 import {
   createTaskSchema,
   updateTaskSchema,
@@ -30,9 +30,10 @@ import {
 import { publishEvent } from "../lib/websocket/index.js";
 import { format, subDays } from "date-fns";
 import { toZonedTime } from "date-fns-tz";
-import { getPgBoss, JOBS } from "../lib/pgboss.js";
+// TODO: Phase 4 — replace PG Boss debug info with CF Queue stats
+// import { getPgBoss, JOBS } from "../lib/pgboss.js";
 
-const tasksRouter = new Hono<{ Variables: AuthVariables }>();
+const tasksRouter = new Hono<AppEnv>();
 tasksRouter.use("*", auth);
 
 /** GET /tasks - List tasks with filters */
@@ -43,7 +44,7 @@ tasksRouter.get(
   async (c) => {
     const userId = c.get("userId");
     const filters = c.req.valid("query");
-    const db = getDb();
+    const db = c.var.db;
     const conditions = [eq(tasks.userId, userId)];
 
     if (filters.date) conditions.push(eq(tasks.scheduledDate, filters.date));
@@ -117,7 +118,7 @@ tasksRouter.post(
   async (c) => {
     const userId = c.get("userId");
     const data = c.req.valid("json");
-    const db = getDb();
+    const db = c.var.db;
 
     let position = data.position;
     if (position === undefined) {
@@ -151,7 +152,7 @@ tasksRouter.post(
 
     // Publish realtime event (fire and forget)
     if (newTask) {
-      publishEvent(userId, "task:created", {
+      publishEvent(c.env.WEBSOCKET_DO, userId, "task:created", {
         taskId: newTask.id,
         scheduledDate: newTask.scheduledDate,
       });
@@ -167,7 +168,7 @@ tasksRouter.get(
   requireScopes("tasks:read"),
   async (c) => {
     const userId = c.get("userId");
-    const db = getDb();
+    const db = c.var.db;
 
     const [activeTask] = await db
       .select()
@@ -187,7 +188,7 @@ tasksRouter.post(
   async (c) => {
     const userId = c.get("userId");
     const { id } = c.req.valid("param");
-    const db = getDb();
+    const db = c.var.db;
 
     // Verify task belongs to user
     const [task] = await db
@@ -227,7 +228,7 @@ tasksRouter.post(
       stoppedTask = stopped;
 
       // Broadcast timer:stopped for the auto-stopped task
-      publishEvent(userId, "timer:stopped", {
+      publishEvent(c.env.WEBSOCKET_DO, userId, "timer:stopped", {
         taskId: runningTask.id,
         actualMins,
       });
@@ -247,7 +248,7 @@ tasksRouter.post(
 
     // Broadcast timer:started event
     if (updatedTask) {
-      publishEvent(userId, "timer:started", {
+      publishEvent(c.env.WEBSOCKET_DO, userId, "timer:started", {
         taskId: updatedTask.id,
         startedAt: updatedTask.timerStartedAt!.toISOString(),
         accumulatedSeconds: updatedTask.timerAccumulatedSeconds,
@@ -266,7 +267,7 @@ tasksRouter.post(
   async (c) => {
     const userId = c.get("userId");
     const { id } = c.req.valid("param");
-    const db = getDb();
+    const db = c.var.db;
 
     // Verify task belongs to user and timer is running
     const [task] = await db
@@ -311,7 +312,7 @@ tasksRouter.post(
 
     // Broadcast timer:stopped event
     if (updatedTask) {
-      publishEvent(userId, "timer:stopped", {
+      publishEvent(c.env.WEBSOCKET_DO, userId, "timer:stopped", {
         taskId: updatedTask.id,
         actualMins,
       });
@@ -329,7 +330,7 @@ tasksRouter.get(
   async (c) => {
     const userId = c.get("userId");
     const { id } = c.req.valid("param");
-    const db = getDb();
+    const db = c.var.db;
 
     const [task] = await db
       .select()
@@ -352,7 +353,7 @@ tasksRouter.patch(
     const userId = c.get("userId");
     const { id } = c.req.valid("param");
     const updates = c.req.valid("json");
-    const db = getDb();
+    const db = c.var.db;
 
     const [existing] = await db
       .select()
@@ -389,7 +390,7 @@ tasksRouter.patch(
     // Use 'task:completed' if completedAt changed to a truthy value, otherwise 'task:updated'
     if (updatedTask) {
       const eventType = updates.completedAt ? "task:completed" : "task:updated";
-      publishEvent(userId, eventType, {
+      publishEvent(c.env.WEBSOCKET_DO, userId, eventType, {
         taskId: updatedTask.id,
         scheduledDate: updatedTask.scheduledDate,
       });
@@ -407,7 +408,7 @@ tasksRouter.delete(
   async (c) => {
     const userId = c.get("userId");
     const { id } = c.req.valid("param");
-    const db = getDb();
+    const db = c.var.db;
 
     const [existing] = await db
       .select()
@@ -421,7 +422,7 @@ tasksRouter.delete(
       .where(and(eq(tasks.id, id), eq(tasks.userId, userId)));
 
     // Publish realtime event (fire and forget)
-    publishEvent(userId, "task:deleted", {
+    publishEvent(c.env.WEBSOCKET_DO, userId, "task:deleted", {
       taskId: id,
       scheduledDate: existing.scheduledDate,
     });
@@ -438,7 +439,7 @@ tasksRouter.post(
   async (c) => {
     const userId = c.get("userId");
     const { id } = c.req.valid("param");
-    const db = getDb();
+    const db = c.var.db;
 
     const [existing] = await db
       .select()
@@ -465,7 +466,7 @@ tasksRouter.post(
       updateData.timerAccumulatedSeconds = 0;
 
       // Broadcast timer:stopped before task:completed
-      publishEvent(userId, "timer:stopped", {
+      publishEvent(c.env.WEBSOCKET_DO, userId, "timer:stopped", {
         taskId: id,
         actualMins,
       });
@@ -479,7 +480,7 @@ tasksRouter.post(
 
     // Publish realtime event (fire and forget)
     if (updatedTask) {
-      publishEvent(userId, "task:completed", {
+      publishEvent(c.env.WEBSOCKET_DO, userId, "task:completed", {
         taskId: updatedTask.id,
         scheduledDate: updatedTask.scheduledDate,
       });
@@ -497,7 +498,7 @@ tasksRouter.post(
   async (c) => {
     const userId = c.get("userId");
     const { id } = c.req.valid("param");
-    const db = getDb();
+    const db = c.var.db;
 
     const [existing] = await db
       .select()
@@ -514,7 +515,7 @@ tasksRouter.post(
 
     // Publish realtime event (fire and forget)
     if (updatedTask) {
-      publishEvent(userId, "task:updated", {
+      publishEvent(c.env.WEBSOCKET_DO, userId, "task:updated", {
         taskId: updatedTask.id,
         scheduledDate: updatedTask.scheduledDate,
       });
@@ -532,7 +533,7 @@ tasksRouter.post(
   async (c) => {
     const userId = c.get("userId");
     const { date, taskIds } = c.req.valid("json");
-    const db = getDb();
+    const db = c.var.db;
 
     const isBacklog = date === "backlog";
     const targetDate = isBacklog ? null : date;
@@ -563,7 +564,7 @@ tasksRouter.post(
       .orderBy(asc(tasks.position));
 
     // Publish realtime event (fire and forget)
-    publishEvent(userId, "task:reordered", {
+    publishEvent(c.env.WEBSOCKET_DO, userId, "task:reordered", {
       date,
       taskIds,
     });
@@ -579,7 +580,7 @@ tasksRouter.post(
 /** GET /tasks/rollover/debug - Debug endpoint to check rollover status */
 tasksRouter.get("/rollover/debug", requireScopes("tasks:read"), async (c) => {
   const userId = c.get("userId");
-  const db = getDb();
+  const db = c.var.db;
 
   // Get user's timezone
   const [user] = await db
@@ -605,40 +606,11 @@ tasksRouter.get("/rollover/debug", requireScopes("tasks:read"), async (c) => {
     .orderBy(desc(rolloverLogs.executedAt))
     .limit(10);
 
-  // Get PG Boss schedule and job info
-  let pgBossInfo: Record<string, unknown> = {};
-  try {
-    const boss = await getPgBoss();
-
-    // Get schedule info - use raw query since getSchedules may not exist
-    const scheduleResult = await db.execute(
-      sql`SELECT name, cron, timezone, options, created_on, updated_on FROM pgboss.schedule WHERE name LIKE '%rollover%' OR name LIKE '%check%'`
-    );
-
-    // Get recent jobs
-    const recentJobsResult = await db.execute(
-      sql`SELECT name, state, created_on, started_on, completed_on, output FROM pgboss.job WHERE name LIKE '%rollover%' ORDER BY created_on DESC LIMIT 20`
-    );
-
-    // Get queue sizes
-    const rolloverCheckQueueSize = await boss.getQueueSize(
-      JOBS.TIMEZONE_ROLLOVER_CHECK
-    );
-    const batchQueueSize = await boss.getQueueSize(JOBS.USER_BATCH_ROLLOVER);
-
-    pgBossInfo = {
-      schedules: scheduleResult,
-      recentJobs: recentJobsResult,
-      queueSizes: {
-        timezoneRolloverCheck: rolloverCheckQueueSize,
-        userBatchRollover: batchQueueSize,
-      },
-    };
-  } catch (error) {
-    pgBossInfo = {
-      error: error instanceof Error ? error.message : String(error),
-    };
-  }
+  // Job queue info (CF Queues don't expose queue stats like PG Boss did)
+  const jobQueueInfo: Record<string, unknown> = {
+    runtime: "cloudflare-workers",
+    note: "Job stats are available in the Cloudflare dashboard",
+  };
 
   // Get incomplete tasks from yesterday that should have been rolled over
   const incompleteTasksYesterday = await db
@@ -670,7 +642,7 @@ tasksRouter.get("/rollover/debug", requireScopes("tasks:read"), async (c) => {
         isMidnightWindow: currentHour === 0 && currentMinute <= 10,
       },
       rolloverLogs: recentLogs,
-      pgBoss: pgBossInfo,
+      jobQueue: jobQueueInfo,
       incompleteTasksFromYesterday: incompleteTasksYesterday,
       rolloverShouldHaveCheckedFor: yesterdayInTz,
     },
@@ -680,7 +652,7 @@ tasksRouter.get("/rollover/debug", requireScopes("tasks:read"), async (c) => {
 /** POST /tasks/rollover - Manually trigger task rollover for the current user */
 tasksRouter.post("/rollover", requireScopes("tasks:write"), async (c) => {
   const userId = c.get("userId");
-  const db = getDb();
+  const db = c.var.db;
 
   // Get user's timezone
   const [user] = await db
@@ -778,7 +750,7 @@ tasksRouter.post("/rollover", requireScopes("tasks:write"), async (c) => {
 
   // Publish realtime events
   for (const task of incompleteTasks) {
-    publishEvent(userId, "task:updated", {
+    publishEvent(c.env.WEBSOCKET_DO, userId, "task:updated", {
       taskId: task.id,
       scheduledDate: newScheduledDate,
     });

@@ -1,9 +1,10 @@
 /**
  * Password hashing utilities for Open Sunsama API
- * Uses bcrypt for secure password hashing
+ * Uses bcryptjs (pure JS) for secure password hashing.
+ * bcryptjs is a drop-in replacement for native bcrypt, compatible with CF Workers.
  */
 
-import bcrypt from 'bcrypt';
+import bcrypt from 'bcryptjs';
 
 const SALT_ROUNDS = 12;
 

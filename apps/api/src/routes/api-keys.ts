@@ -6,13 +6,14 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
-import { getDb, eq, and, apiKeys } from '@open-sunsama/database';
+import { eq, and, apiKeys } from '@open-sunsama/database';
 import { NotFoundError, uuidSchema, generateApiKey } from '@open-sunsama/utils';
 import type { CreateApiKeyResponse } from '@open-sunsama/types';
-import { auth, type AuthVariables } from '../middleware/auth.js';
+import { auth } from '../middleware/auth.js';
+import type { AppEnv } from '../types/env.js';
 import { createApiKeySchema, updateApiKeySchema } from '../validation/api-keys.js';
 
-const apiKeysRouter = new Hono<{ Variables: AuthVariables }>();
+const apiKeysRouter = new Hono<AppEnv>();
 
 // Apply JWT authentication only (API keys shouldn't be able to manage API keys)
 apiKeysRouter.use('*', auth);
@@ -65,7 +66,7 @@ apiKeysRouter.get('/', async (c) => {
   if (authError) return authError;
 
   const userId = c.get('userId');
-  const db = getDb();
+  const db = c.var.db;
 
   const keys = await db
     .select()
@@ -86,7 +87,7 @@ apiKeysRouter.post('/', zValidator('json', createApiKeySchema), async (c) => {
 
   const userId = c.get('userId');
   const data = c.req.valid('json');
-  const db = getDb();
+  const db = c.var.db;
 
   const { key, hash, prefix } = generateApiKey();
 
@@ -135,7 +136,7 @@ apiKeysRouter.get(
 
     const userId = c.get('userId');
     const { id } = c.req.valid('param');
-    const db = getDb();
+    const db = c.var.db;
 
     const [key] = await db
       .select()
@@ -164,7 +165,7 @@ apiKeysRouter.delete(
 
     const userId = c.get('userId');
     const { id } = c.req.valid('param');
-    const db = getDb();
+    const db = c.var.db;
 
     const [existing] = await db
       .select()
@@ -197,7 +198,7 @@ apiKeysRouter.patch(
     const userId = c.get('userId');
     const { id } = c.req.valid('param');
     const updates = c.req.valid('json');
-    const db = getDb();
+    const db = c.var.db;
 
     const [existing] = await db
       .select()

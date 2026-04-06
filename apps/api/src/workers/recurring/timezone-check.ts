@@ -2,8 +2,7 @@
  * Timezone check handler for recurring tasks
  * Runs every minute to detect series that need new instances generated
  */
-import type PgBoss from "pg-boss";
-import { getDb, eq, and, lt, lte, isNull, sql } from "@open-sunsama/database";
+import { eq, and, lt, lte, isNull, sql , type DbClient } from "@open-sunsama/database";
 import { taskSeries, tasks, users } from "@open-sunsama/database/schema";
 import { toZonedTime } from "date-fns-tz";
 import {
@@ -20,7 +19,6 @@ import {
   isEqual,
   startOfDay,
 } from "date-fns";
-import { getPgBoss, JOBS } from "../../lib/pgboss.js";
 import type {
   RecurringCheckPayload,
   GenerateRecurringTaskPayload,
@@ -155,10 +153,9 @@ function getNthWeekdayOfMonth(
  * Runs every minute to catch timezone-based generation
  */
 export async function processRecurringTaskCheck(
-  job: PgBoss.Job<RecurringCheckPayload>
+  db: DbClient,
+  sendJob: (data: GenerateRecurringTaskPayload) => Promise<void>
 ): Promise<void> {
-  const db = getDb();
-  const boss = await getPgBoss();
   const now = new Date();
 
   // Find all active series
@@ -229,11 +226,11 @@ export async function processRecurringTaskCheck(
           const instanceNumber = (countResult?.count ?? 0) + 1;
 
           // Queue job to generate the task
-          await boss.send(JOBS.GENERATE_RECURRING_TASK, {
+          await sendJob({
             seriesId: series.id,
             targetDate: nextOccurrenceStr,
             instanceNumber,
-          } as GenerateRecurringTaskPayload);
+          });
 
           seriesProcessed++;
         }

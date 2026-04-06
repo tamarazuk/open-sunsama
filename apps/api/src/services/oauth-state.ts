@@ -4,7 +4,7 @@
  * This ensures state persists across server restarts and multiple instances
  */
 import { randomBytes } from "crypto";
-import { getDb, oauthStates, eq, lt } from "@open-sunsama/database";
+import { oauthStates, eq, lt, type DbClient } from "@open-sunsama/database";
 
 export interface OAuthStateData {
   userId: string;
@@ -19,11 +19,11 @@ const STATE_TTL_MS = 10 * 60 * 1000;
  * Generate and store a new OAuth state in the database
  */
 export async function createOAuthState(
+  db: DbClient,
   userId: string,
   provider: "google" | "outlook"
 ): Promise<string> {
   const state = randomBytes(32).toString("hex");
-  const db = getDb();
   const now = new Date();
   const expiresAt = new Date(now.getTime() + STATE_TTL_MS);
 
@@ -43,9 +43,9 @@ export async function createOAuthState(
  * Returns the state data if valid, null if invalid or expired
  */
 export async function validateOAuthState(
+  db: DbClient,
   state: string
 ): Promise<OAuthStateData | null> {
-  const db = getDb();
 
   const [storedState] = await db
     .select()
@@ -74,8 +74,7 @@ export async function validateOAuthState(
 /**
  * Delete a used OAuth state from the database
  */
-export async function deleteOAuthState(state: string): Promise<void> {
-  const db = getDb();
+export async function deleteOAuthState(db: DbClient, state: string): Promise<void> {
   await db.delete(oauthStates).where(eq(oauthStates.state, state));
 }
 
@@ -93,8 +92,7 @@ export function verifyStateProvider(
  * Clean up expired OAuth states from the database
  * Called periodically by a background job or on startup
  */
-export async function cleanupExpiredStates(): Promise<number> {
-  const db = getDb();
+export async function cleanupExpiredStates(db: DbClient): Promise<number> {
   const result = await db
     .delete(oauthStates)
     .where(lt(oauthStates.expiresAt, new Date()))

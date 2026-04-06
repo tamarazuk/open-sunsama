@@ -1,0 +1,63 @@
+name = "open-sunsama-api"
+main = "src/worker.ts"
+compatibility_date = "2025-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+# ── Hyperdrive (PostgreSQL connection pooler) ───────────────────
+[[hyperdrive]]
+binding = "HYPERDRIVE"
+id = "62e2083127cd4cc9a34bd9d8d4128170"
+
+# ── R2 (file storage) ──────────────────────────────────────────
+[[r2_buckets]]
+binding = "R2_BUCKET"
+bucket_name = "open-sunsama-uploads"
+
+# ── Queues (background job dispatch) ───────────────────────────
+[[queues.producers]]
+binding = "JOB_QUEUE"
+queue = "open-sunsama-jobs"
+
+[[queues.consumers]]
+queue = "open-sunsama-jobs"
+max_batch_size = 10
+max_retries = 3
+dead_letter_queue = "open-sunsama-jobs-dlq"
+
+# ── Durable Objects (WebSocket per-user state) ─────────────────
+[durable_objects]
+bindings = [
+  { name = "WEBSOCKET_DO", class_name = "UserWebSocket" },
+]
+
+[[migrations]]
+tag = "v1"
+new_classes = ["UserWebSocket"]
+
+# ── Cron Triggers (scheduled background jobs) ──────────────────
+[triggers]
+crons = [
+  "*/1 * * * *",   # every minute: rollover check, daily summary check, task reminder check, recurring task check
+  "*/5 * * * *",   # every 5 minutes: calendar sync check
+]
+
+# ── Environment variables (non-secret defaults) ────────────────
+[vars]
+NODE_ENV = "production"
+FROM_EMAIL = "Open Sunsama <noreply@opensunsama.com>"
+VAPID_SUBJECT = "mailto:admin@opensunsama.com"
+
+# Secrets (set via `wrangler secret put <NAME>`):
+#   JWT_SECRET
+#   CALENDAR_ENCRYPTION_KEY
+#   GOOGLE_CLIENT_ID
+#   GOOGLE_CLIENT_SECRET
+#   MICROSOFT_CLIENT_ID
+#   MICROSOFT_CLIENT_SECRET
+#   RESEND_API_KEY
+#   VAPID_PUBLIC_KEY
+#   VAPID_PRIVATE_KEY
+#   CORS_ORIGIN
+#   API_URL
+#   WEB_APP_URL
+#   RELEASE_SECRET

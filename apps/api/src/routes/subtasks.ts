@@ -4,9 +4,10 @@
  */
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
-import { getDb, eq, and, asc, subtasks, tasks, sql } from '@open-sunsama/database';
+import { eq, and, asc, subtasks, tasks, sql, type DbClient } from '@open-sunsama/database';
 import { NotFoundError } from '@open-sunsama/utils';
-import { auth, requireScopes, type AuthVariables } from '../middleware/auth.js';
+import { auth, requireScopes } from '../middleware/auth.js';
+import type { AppEnv } from '../types/env.js';
 import {
   createSubtaskSchema,
   updateSubtaskSchema,
@@ -16,13 +17,13 @@ import {
 } from '../validation/subtasks.js';
 import { publishEvent } from '../lib/websocket/index.js';
 
-const subtasksRouter = new Hono<{ Variables: AuthVariables }>();
+const subtasksRouter = new Hono<AppEnv>();
 subtasksRouter.use('*', auth);
 
 /**
  * Helper function to verify task ownership
  */
-async function verifyTaskOwnership(db: ReturnType<typeof getDb>, taskId: string, userId: string) {
+async function verifyTaskOwnership(db: DbClient, taskId: string, userId: string) {
   const [task] = await db.select().from(tasks).where(and(eq(tasks.id, taskId), eq(tasks.userId, userId))).limit(1);
   if (!task) throw new NotFoundError('Task', taskId);
   return task;
@@ -36,7 +37,7 @@ subtasksRouter.get(
   async (c) => {
     const userId = c.get('userId');
     const { taskId } = c.req.valid('param');
-    const db = getDb();
+    const db = c.var.db;
 
     // Verify task ownership
     await verifyTaskOwnership(db, taskId, userId);
@@ -61,7 +62,7 @@ subtasksRouter.post(
     const userId = c.get('userId');
     const { taskId } = c.req.valid('param');
     const data = c.req.valid('json');
-    const db = getDb();
+    const db = c.var.db;
 
     // Verify task ownership
     await verifyTaskOwnership(db, taskId, userId);
@@ -88,7 +89,7 @@ subtasksRouter.post(
     // Publish realtime event (fire and forget) - subtask change affects parent task
     // Get parent task's scheduledDate for the event payload
     const [parentTask] = await db.select().from(tasks).where(eq(tasks.id, taskId)).limit(1);
-    publishEvent(userId, 'task:updated', {
+    publishEvent(c.env.WEBSOCKET_DO, userId, 'task:updated', {
       taskId,
       scheduledDate: parentTask?.scheduledDate ?? null,
     });
@@ -107,7 +108,7 @@ subtasksRouter.patch(
     const userId = c.get('userId');
     const { taskId, id } = c.req.valid('param');
     const updates = c.req.valid('json');
-    const db = getDb();
+    const db = c.var.db;
 
     // Verify task ownership
     await verifyTaskOwnership(db, taskId, userId);
@@ -134,7 +135,7 @@ subtasksRouter.patch(
     // Publish realtime event (fire and forget) - subtask change affects parent task
     // Get parent task's scheduledDate for the event payload
     const [parentTask] = await db.select().from(tasks).where(eq(tasks.id, taskId)).limit(1);
-    publishEvent(userId, 'task:updated', {
+    publishEvent(c.env.WEBSOCKET_DO, userId, 'task:updated', {
       taskId,
       scheduledDate: parentTask?.scheduledDate ?? null,
     });
@@ -151,7 +152,7 @@ subtasksRouter.delete(
   async (c) => {
     const userId = c.get('userId');
     const { taskId, id } = c.req.valid('param');
-    const db = getDb();
+    const db = c.var.db;
 
     // Verify task ownership
     await verifyTaskOwnership(db, taskId, userId);
@@ -169,7 +170,7 @@ subtasksRouter.delete(
     // Publish realtime event (fire and forget) - subtask change affects parent task
     // Get parent task's scheduledDate for the event payload
     const [parentTask] = await db.select().from(tasks).where(eq(tasks.id, taskId)).limit(1);
-    publishEvent(userId, 'task:updated', {
+    publishEvent(c.env.WEBSOCKET_DO, userId, 'task:updated', {
       taskId,
       scheduledDate: parentTask?.scheduledDate ?? null,
     });
@@ -188,7 +189,7 @@ subtasksRouter.post(
     const userId = c.get('userId');
     const { taskId } = c.req.valid('param');
     const { subtaskIds } = c.req.valid('json');
-    const db = getDb();
+    const db = c.var.db;
 
     // Verify task ownership
     await verifyTaskOwnership(db, taskId, userId);

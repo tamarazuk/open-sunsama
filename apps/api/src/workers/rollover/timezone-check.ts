@@ -2,29 +2,26 @@
  * Timezone rollover check handler
  * Runs every minute to detect timezones hitting midnight and queue batch jobs
  */
-import type PgBoss from 'pg-boss';
-import { getDb, eq, and, isNotNull } from '@open-sunsama/database';
+import { eq, and, isNotNull, type DbClient } from '@open-sunsama/database';
 import { users, rolloverLogs } from '@open-sunsama/database/schema';
 import { toZonedTime } from 'date-fns-tz';
 import { format, subDays } from 'date-fns';
-import { getPgBoss, JOBS } from '../../lib/pgboss.js';
-import { 
-  type RolloverCheckPayload, 
+import {
+  type RolloverCheckPayload,
   type UserBatchRolloverPayload,
-  BATCH_SIZE, 
-  checkDSTTransition, 
-  chunkArray 
+  BATCH_SIZE,
+  checkDSTTransition,
+  chunkArray
 } from './utils.js';
 
 /**
- * Main job handler that checks all timezones and queues rollover batches
- * Runs every minute to catch timezone midnights
+ * Main job handler that checks all timezones and queues rollover batches.
+ * In CF Workers, dispatches batch jobs to the queue instead of PG Boss.
  */
 export async function processTimezoneRolloverCheck(
-  job: PgBoss.Job<RolloverCheckPayload>
+  db: DbClient,
+  sendJob: (data: UserBatchRolloverPayload) => Promise<void>
 ): Promise<void> {
-  const db = getDb();
-  const boss = await getPgBoss();
   const now = new Date();
 
   // Find all unique timezones from users
@@ -86,13 +83,13 @@ export async function processTimezoneRolloverCheck(
 
       // Queue batch jobs
       for (let i = 0; i < batches.length; i++) {
-        await boss.send(JOBS.USER_BATCH_ROLLOVER, {
+        await sendJob({
           timezone,
           targetDate: todayInTz,
-          userIds: batches[i],
+          userIds: batches[i]!,
           batchNumber: i + 1,
           totalBatches: batches.length,
-        } as UserBatchRolloverPayload);
+        });
       }
 
       timezonesQueued++;

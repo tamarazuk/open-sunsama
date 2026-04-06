@@ -4,28 +4,27 @@
  */
 
 import webpush from 'web-push';
-import { getDb, eq, pushSubscriptions } from '@open-sunsama/database';
-
-// VAPID keys for authentication with push services
-const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY;
-const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY;
-const VAPID_SUBJECT = process.env.VAPID_SUBJECT || 'mailto:admin@opensunsama.com';
+import { eq, pushSubscriptions, type DbClient } from '@open-sunsama/database';
+import type { Bindings } from '../types/env.js';
 
 // Track if VAPID is configured
 let vapidConfigured = false;
 
 /**
- * Initialize web-push with VAPID details
- * Call this once at startup
+ * Initialize web-push with VAPID details.
+ * In CF Workers, env is passed per-request rather than read from process.env.
  */
-export function initWebPush(): boolean {
-  if (!VAPID_PUBLIC_KEY || !VAPID_PRIVATE_KEY) {
+export function initWebPush(env: Pick<Bindings, 'VAPID_PUBLIC_KEY' | 'VAPID_PRIVATE_KEY' | 'VAPID_SUBJECT'>): boolean {
+  if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) {
     console.warn('[WebPush] VAPID keys not configured - push notifications disabled');
     return false;
   }
 
+  if (vapidConfigured) return true;
+
   try {
-    webpush.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
+    const subject = env.VAPID_SUBJECT || 'mailto:admin@opensunsama.com';
+    webpush.setVapidDetails(subject, env.VAPID_PUBLIC_KEY, env.VAPID_PRIVATE_KEY);
     vapidConfigured = true;
     console.log('[WebPush] Initialized with VAPID keys');
     return true;
@@ -45,8 +44,8 @@ export function isWebPushConfigured(): boolean {
 /**
  * Get the public VAPID key for client-side subscription
  */
-export function getVapidPublicKey(): string | null {
-  return VAPID_PUBLIC_KEY || null;
+export function getVapidPublicKey(env: Pick<Bindings, 'VAPID_PUBLIC_KEY'>): string | null {
+  return env.VAPID_PUBLIC_KEY || null;
 }
 
 /**
@@ -67,6 +66,7 @@ export interface PushNotificationPayload {
  * Send a push notification to a specific subscription
  */
 export async function sendPushNotification(
+  db: DbClient,
   subscription: {
     endpoint: string;
     p256dhKey: string;
@@ -95,7 +95,6 @@ export async function sendPushNotification(
       // 410 Gone or 404 Not Found means subscription is no longer valid
       if (error.statusCode === 410 || error.statusCode === 404) {
         // Remove invalid subscription from database
-        const db = getDb();
         await db
           .delete(pushSubscriptions)
           .where(eq(pushSubscriptions.endpoint, subscription.endpoint));
@@ -116,14 +115,13 @@ export async function sendPushNotification(
  * Send a push notification to all subscriptions for a user
  */
 export async function sendPushToUser(
+  db: DbClient,
   userId: string,
   payload: PushNotificationPayload
 ): Promise<{ sent: number; failed: number; errors: string[] }> {
   if (!vapidConfigured) {
     return { sent: 0, failed: 0, errors: ['Web push not configured'] };
   }
-
-  const db = getDb();
   const subscriptions = await db
     .select()
     .from(pushSubscriptions)
@@ -136,6 +134,7 @@ export async function sendPushToUser(
   const results = await Promise.all(
     subscriptions.map((sub) =>
       sendPushNotification(
+        db,
         {
           endpoint: sub.endpoint,
           p256dhKey: sub.p256dhKey,
@@ -157,6 +156,7 @@ export async function sendPushToUser(
  * Send a task reminder notification
  */
 export async function sendTaskReminderPush(
+  db: DbClient,
   userId: string,
   task: { id: string; title: string; scheduledTime?: string | null }
 ): Promise<void> {
@@ -178,8 +178,8 @@ export async function sendTaskReminderPush(
     requireInteraction: true,
   };
 
-  await sendPushToUser(userId, payload);
+  await sendPushToUser(db, userId, payload);
 }
 
-// Auto-initialize on module load
-initWebPush();
+// Note: initWebPush(env) must be called per-request in CF Workers
+// since env is only available in request context.

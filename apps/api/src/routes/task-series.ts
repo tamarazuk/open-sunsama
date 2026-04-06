@@ -6,7 +6,6 @@ import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import {
-  getDb,
   eq,
   and,
   desc,
@@ -26,7 +25,8 @@ import {
   ValidationError,
   uuidSchema,
 } from "@open-sunsama/utils";
-import { auth, requireScopes, type AuthVariables } from "../middleware/auth.js";
+import { auth, requireScopes } from "../middleware/auth.js";
+import type { AppEnv } from "../types/env.js";
 import { publishEvent } from "../lib/websocket/index.js";
 import {
   format,
@@ -40,7 +40,7 @@ import {
 } from "date-fns";
 import { toZonedTime, fromZonedTime } from "date-fns-tz";
 
-const taskSeriesRouter = new Hono<{ Variables: AuthVariables }>();
+const taskSeriesRouter = new Hono<AppEnv>();
 taskSeriesRouter.use("*", auth);
 
 // Validation schemas
@@ -375,7 +375,7 @@ taskSeriesRouter.get(
   async (c) => {
     const userId = c.get("userId");
     const filters = c.req.valid("query");
-    const db = getDb();
+    const db = c.var.db;
 
     const conditions = [eq(taskSeries.userId, userId)];
 
@@ -442,7 +442,7 @@ taskSeriesRouter.post(
   async (c) => {
     const userId = c.get("userId");
     const data = c.req.valid("json");
-    const db = getDb();
+    const db = c.var.db;
 
     // Get user's timezone
     const [user] = await db
@@ -508,9 +508,9 @@ taskSeriesRouter.post(
       .returning();
 
     // Publish realtime events
-    publishEvent(userId, "task-series:created", { seriesId: newSeries.id });
+    publishEvent(c.env.WEBSOCKET_DO, userId, "task-series:created", { seriesId: newSeries.id });
     if (firstTask) {
-      publishEvent(userId, "task:created", {
+      publishEvent(c.env.WEBSOCKET_DO, userId, "task:created", {
         taskId: firstTask.id,
         scheduledDate: firstTask.scheduledDate,
       });
@@ -547,7 +547,7 @@ taskSeriesRouter.get(
   async (c) => {
     const userId = c.get("userId");
     const { id } = c.req.valid("param");
-    const db = getDb();
+    const db = c.var.db;
 
     const [series] = await db
       .select()
@@ -590,7 +590,7 @@ taskSeriesRouter.patch(
     const userId = c.get("userId");
     const { id } = c.req.valid("param");
     const updates = c.req.valid("json");
-    const db = getDb();
+    const db = c.var.db;
 
     const [existing] = await db
       .select()
@@ -633,7 +633,7 @@ taskSeriesRouter.patch(
       .returning();
 
     if (updatedSeries) {
-      publishEvent(userId, "task-series:updated", { seriesId: id });
+      publishEvent(c.env.WEBSOCKET_DO, userId, "task-series:updated", { seriesId: id });
     }
 
     return c.json({
@@ -656,7 +656,7 @@ taskSeriesRouter.delete(
   async (c) => {
     const userId = c.get("userId");
     const { id } = c.req.valid("param");
-    const db = getDb();
+    const db = c.var.db;
 
     const [existing] = await db
       .select()
@@ -674,7 +674,7 @@ taskSeriesRouter.delete(
       .set({ isActive: false, updatedAt: new Date() })
       .where(and(eq(taskSeries.id, id), eq(taskSeries.userId, userId)));
 
-    publishEvent(userId, "task-series:deleted", { seriesId: id });
+    publishEvent(c.env.WEBSOCKET_DO, userId, "task-series:deleted", { seriesId: id });
 
     return c.json({
       success: true,
@@ -691,7 +691,7 @@ taskSeriesRouter.post(
   async (c) => {
     const userId = c.get("userId");
     const { id } = c.req.valid("param");
-    const db = getDb();
+    const db = c.var.db;
 
     const [existing] = await db
       .select()
@@ -708,7 +708,7 @@ taskSeriesRouter.post(
       .set({ isActive: false, updatedAt: new Date() })
       .where(and(eq(taskSeries.id, id), eq(taskSeries.userId, userId)));
 
-    publishEvent(userId, "task-series:updated", { seriesId: id });
+    publishEvent(c.env.WEBSOCKET_DO, userId, "task-series:updated", { seriesId: id });
 
     return c.json({ success: true, message: "Task series stopped" });
   }
@@ -722,7 +722,7 @@ taskSeriesRouter.post(
   async (c) => {
     const userId = c.get("userId");
     const { id } = c.req.valid("param");
-    const db = getDb();
+    const db = c.var.db;
 
     const [existing] = await db
       .select()
@@ -754,12 +754,12 @@ taskSeriesRouter.post(
 
     // Publish events for deleted tasks
     for (const task of deleted) {
-      publishEvent(userId, "task:deleted", {
+      publishEvent(c.env.WEBSOCKET_DO, userId, "task:deleted", {
         taskId: task.id,
         scheduledDate: task.scheduledDate,
       });
     }
-    publishEvent(userId, "task-series:deleted", { seriesId: id });
+    publishEvent(c.env.WEBSOCKET_DO, userId, "task-series:deleted", { seriesId: id });
 
     return c.json({
       success: true,
@@ -777,7 +777,7 @@ taskSeriesRouter.post(
   async (c) => {
     const userId = c.get("userId");
     const { id } = c.req.valid("param");
-    const db = getDb();
+    const db = c.var.db;
 
     const [series] = await db
       .select()
@@ -810,7 +810,7 @@ taskSeriesRouter.post(
 
     // Publish events for updated tasks
     for (const task of updated) {
-      publishEvent(userId, "task:updated", {
+      publishEvent(c.env.WEBSOCKET_DO, userId, "task:updated", {
         taskId: task.id,
         scheduledDate: task.scheduledDate,
       });
@@ -841,7 +841,7 @@ taskSeriesRouter.get(
     const userId = c.get("userId");
     const { id } = c.req.valid("param");
     const { page, limit, completed } = c.req.valid("query");
-    const db = getDb();
+    const db = c.var.db;
 
     const conditions = [eq(tasks.seriesId, id), eq(tasks.userId, userId)];
 

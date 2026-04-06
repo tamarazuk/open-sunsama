@@ -1,0 +1,8 @@
+{
+  "version": 3,
+  "sources": ["../../../worker.ts"],
+  "sourceRoot": "/Users/tamarazuk/.superset/worktrees/open-sunsama/google-ouath/apps/web/.wrangler/tmp/deploy-Zv9vns",
+  "sourcesContent": ["// Static asset serving is handled by the [assets] config in wrangler.toml.\n// This worker is a no-op \u2014 all requests are served from the dist directory.\nexport default {\n  async fetch(): Promise<Response> {\n    return new Response(\"Not Found\", { status: 404 });\n  },\n};\n"],
+  "mappings": ";AAEA,IAAO,iBAAQ;AAAA,EACb,MAAM,QAA2B;AAC/B,WAAO,IAAI,SAAS,aAAa,EAAE,QAAQ,IAAI,CAAC;AAAA,EAClD;AACF;",
+  "names": []
+}

@@ -4,12 +4,13 @@
  */
 
 import { Hono } from 'hono';
-import { getDb, attachments, eq, and } from '@open-sunsama/database';
+import { attachments, eq, and } from '@open-sunsama/database';
 import { NotFoundError } from '@open-sunsama/utils';
-import { auth, type AuthVariables } from '../middleware/auth.js';
+import { auth } from '../middleware/auth.js';
+import type { AppEnv } from '../types/env.js';
 import { deleteFromS3 } from '../lib/s3.js';
 
-const attachmentsRouter = new Hono<{ Variables: AuthVariables }>();
+const attachmentsRouter = new Hono<AppEnv>();
 
 /**
  * GET /attachments - List attachments
@@ -19,7 +20,7 @@ const attachmentsRouter = new Hono<{ Variables: AuthVariables }>();
 attachmentsRouter.get('/', auth, async (c) => {
   const userId = c.get('userId');
   const taskId = c.req.query('taskId');
-  const db = getDb();
+  const db = c.var.db;
 
   let results;
   if (taskId) {
@@ -49,7 +50,7 @@ attachmentsRouter.get('/', auth, async (c) => {
 attachmentsRouter.get('/:id', auth, async (c) => {
   const userId = c.get('userId');
   const attachmentId = c.req.param('id');
-  const db = getDb();
+  const db = c.var.db;
 
   const [attachment] = await db
     .select()
@@ -77,7 +78,7 @@ attachmentsRouter.get('/:id', auth, async (c) => {
 attachmentsRouter.delete('/:id', auth, async (c) => {
   const userId = c.get('userId');
   const attachmentId = c.req.param('id');
-  const db = getDb();
+  const db = c.var.db;
 
   // Find the attachment first to verify ownership and get s3Key
   const [attachment] = await db
@@ -96,7 +97,7 @@ attachmentsRouter.delete('/:id', auth, async (c) => {
   }
 
   // Delete from S3
-  await deleteFromS3(attachment.s3Key);
+  await deleteFromS3(c.env.R2_BUCKET, attachment.s3Key);
 
   // Delete from database
   await db.delete(attachments).where(eq(attachments.id, attachmentId));

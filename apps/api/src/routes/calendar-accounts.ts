@@ -5,7 +5,6 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import {
-  getDb,
   eq,
   and,
   calendarAccounts,
@@ -13,7 +12,8 @@ import {
   sql,
 } from '@open-sunsama/database';
 import { NotFoundError } from '@open-sunsama/utils';
-import { auth, requireScopes, type AuthVariables } from '../middleware/auth.js';
+import { auth, requireScopes } from '../middleware/auth.js';
+import type { AppEnv } from '../types/env.js';
 import { calendarAccountIdParamSchema } from '../validation/calendar.js';
 import {
   getProvider,
@@ -27,7 +27,7 @@ import {
 } from '../services/calendar-sync.js';
 import { publishEvent } from '../lib/websocket/index.js';
 
-const calendarAccountsRouter = new Hono<{ Variables: AuthVariables }>();
+const calendarAccountsRouter = new Hono<AppEnv>();
 calendarAccountsRouter.use('*', auth);
 
 /**
@@ -39,7 +39,7 @@ calendarAccountsRouter.get(
   requireScopes('user:read'),
   async (c) => {
     const userId = c.get('userId');
-    const db = getDb();
+    const db = c.var.db;
 
     const accounts = await db
       .select({
@@ -79,7 +79,7 @@ calendarAccountsRouter.delete(
   async (c) => {
     const userId = c.get('userId');
     const { id } = c.req.valid('param');
-    const db = getDb();
+    const db = c.var.db;
 
     const [account] = await db
       .select()
@@ -97,7 +97,7 @@ calendarAccountsRouter.delete(
       .delete(calendarAccounts)
       .where(eq(calendarAccounts.id, id));
 
-    publishEvent(userId, 'calendar:account-disconnected', {
+    publishEvent(c.env.WEBSOCKET_DO, userId, 'calendar:account-disconnected', {
       accountId: id,
       provider: account.provider,
     });
@@ -120,7 +120,7 @@ calendarAccountsRouter.post(
   async (c) => {
     const userId = c.get('userId');
     const { id } = c.req.valid('param');
-    const db = getDb();
+    const db = c.var.db;
 
     const [account] = await db
       .select()
@@ -184,8 +184,10 @@ calendarAccountsRouter.post(
       let allDeleted: string[] = [];
       let nextSyncToken: string | null = null;
 
+      const encryptionKey = c.env.CALENDAR_ENCRYPTION_KEY;
+
       if (account.provider === 'icloud') {
-        const result = await syncICloudAccount(account, accountCalendars, syncOptions);
+        const result = await syncICloudAccount(encryptionKey, account, accountCalendars, syncOptions);
         allEvents = result.events;
         allDeleted = result.deleted;
       } else {
@@ -194,8 +196,9 @@ calendarAccountsRouter.post(
           throw new Error('Invalid provider or missing credentials');
         }
 
-        const accessToken = await refreshTokensIfNeeded(account, provider);
+        const accessToken = await refreshTokensIfNeeded(db, encryptionKey, account, provider);
         const result = await syncOAuthAccount(
+          db,
           accessToken,
           provider,
           accountCalendars,
@@ -206,10 +209,10 @@ calendarAccountsRouter.post(
         nextSyncToken = result.nextSyncToken;
       }
 
-      await deleteRemovedEvents(userId, allDeleted);
-      await upsertEvents(userId, allEvents, accountCalendars);
-      await updateSyncStatus(id, 'idle', nextSyncToken);
-      publishSyncEvent(userId, id, allEvents.length, allDeleted.length);
+      await deleteRemovedEvents(db, userId, allDeleted);
+      await upsertEvents(db, userId, allEvents, accountCalendars);
+      await updateSyncStatus(db, id, 'idle', nextSyncToken);
+      publishSyncEvent(c.env.WEBSOCKET_DO, userId, id, allEvents.length, allDeleted.length);
 
       return c.json({
         success: true,
@@ -221,7 +224,7 @@ calendarAccountsRouter.post(
       });
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'Unknown error';
-      await updateSyncStatus(id, 'error', null, errorMessage);
+      await updateSyncStatus(db, id, 'error', null, errorMessage);
       console.error(`[Calendar Sync] Error syncing account ${id}: ${errorMessage}`);
 
       return c.json({

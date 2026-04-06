@@ -3,9 +3,7 @@
  * Handles updating tasks and creating rollover logs for batches of users
  * Respects user rollover settings (destination and position)
  */
-import type PgBoss from "pg-boss";
 import {
-  getDb,
   and,
   lt,
   isNull,
@@ -14,6 +12,7 @@ import {
   sql,
   eq,
   asc,
+  type DbClient,
 } from "@open-sunsama/database";
 import { min, max } from "drizzle-orm";
 import {
@@ -47,7 +46,7 @@ interface UserRolloverSettings {
  * Returns settings keyed by userId, with defaults for users without preferences
  */
 async function getUserRolloverSettings(
-  db: ReturnType<typeof getDb>,
+  db: DbClient,
   userIds: string[]
 ): Promise<Map<string, UserRolloverSettings>> {
   const preferences = await db
@@ -105,7 +104,7 @@ function groupUsersBySettings(
  * Used to calculate non-colliding positions for rolled-over tasks
  */
 async function getPositionBounds(
-  db: ReturnType<typeof getDb>,
+  db: DbClient,
   userId: string,
   scheduledDate: string | null
 ): Promise<{ minPos: number; maxPos: number }> {
@@ -136,10 +135,10 @@ async function getPositionBounds(
  * Uses transaction to ensure atomicity
  */
 export async function processUserBatchRollover(
-  job: PgBoss.Job<UserBatchRolloverPayload>
+  db: DbClient,
+  payload: UserBatchRolloverPayload
 ): Promise<void> {
-  const { timezone, targetDate, userIds, batchNumber, totalBatches } = job.data;
-  const db = getDb();
+  const { timezone, targetDate, userIds, batchNumber, totalBatches } = payload;
   const startTime = Date.now();
 
   try {

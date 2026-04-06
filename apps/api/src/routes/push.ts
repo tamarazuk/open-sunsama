@@ -6,12 +6,13 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
-import { getDb, eq, and, pushSubscriptions } from '@open-sunsama/database';
+import { eq, and, pushSubscriptions } from '@open-sunsama/database';
 import { ValidationError, InternalError } from '@open-sunsama/utils';
-import { auth, type AuthVariables } from '../middleware/auth.js';
+import { auth } from '../middleware/auth.js';
+import type { AppEnv } from '../types/env.js';
 import { getVapidPublicKey, isWebPushConfigured } from '../lib/web-push.js';
 
-const pushRouter = new Hono<{ Variables: AuthVariables }>();
+const pushRouter = new Hono<AppEnv>();
 
 // Validation schema for push subscription
 const subscribeSchema = z.object({
@@ -29,7 +30,7 @@ const subscribeSchema = z.object({
  * This endpoint does NOT require authentication
  */
 pushRouter.get('/vapid-public-key', (c) => {
-  const publicKey = getVapidPublicKey();
+  const publicKey = getVapidPublicKey(c.env);
   
   if (!publicKey) {
     return c.json({
@@ -61,7 +62,7 @@ pushRouter.use('/*', auth);
 pushRouter.post('/subscribe', zValidator('json', subscribeSchema), async (c) => {
   const userId = c.get('userId');
   const data = c.req.valid('json');
-  const db = getDb();
+  const db = c.var.db;
 
   // Get user agent for debugging purposes
   const userAgent = c.req.header('User-Agent') || null;
@@ -187,7 +188,7 @@ pushRouter.delete('/subscribe', zValidator('json', z.object({
 })), async (c) => {
   const userId = c.get('userId');
   const { endpoint } = c.req.valid('json');
-  const db = getDb();
+  const db = c.var.db;
 
   // Delete the subscription if it belongs to this user
   const deleted = await db
@@ -223,7 +224,7 @@ pushRouter.delete('/subscribe', zValidator('json', z.object({
  */
 pushRouter.get('/subscriptions', async (c) => {
   const userId = c.get('userId');
-  const db = getDb();
+  const db = c.var.db;
 
   const subscriptions = await db
     .select({

@@ -6,10 +6,11 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
-import { getDb, eq, notificationPreferences } from '@open-sunsama/database';
+import { eq, notificationPreferences } from '@open-sunsama/database';
 import type { NotificationPreferences, UpdateNotificationPreferencesInput, RolloverDestination, RolloverPosition } from '@open-sunsama/types';
 import { InternalError, AuthenticationError } from '@open-sunsama/utils';
-import { auth, type AuthVariables } from '../middleware/auth.js';
+import { auth } from '../middleware/auth.js';
+import type { AppEnv } from '../types/env.js';
 
 /**
  * Check if an error is a PostgreSQL error with a specific code
@@ -18,7 +19,7 @@ function isPgError(error: unknown, code: string): boolean {
   return error instanceof Error && 'code' in error && (error as { code: string }).code === code;
 }
 
-const notificationsRouter = new Hono<{ Variables: AuthVariables }>();
+const notificationsRouter = new Hono<AppEnv>();
 
 // All routes require authentication
 notificationsRouter.use('*', auth);
@@ -76,7 +77,7 @@ function getDefaultPreferences(userId: string): Omit<NotificationPreferences, 'i
  */
 notificationsRouter.get('/preferences', async (c) => {
   const userId = c.get('userId');
-  const db = getDb();
+  const db = c.var.db;
 
   // Try to find existing preferences
   const [existingPrefs] = await db
@@ -148,7 +149,7 @@ notificationsRouter.get('/preferences', async (c) => {
 notificationsRouter.put('/preferences', zValidator('json', updatePreferencesSchema), async (c) => {
   const userId = c.get('userId');
   const updates = c.req.valid('json') as UpdateNotificationPreferencesInput;
-  const db = getDb();
+  const db = c.var.db;
 
   // Try to find existing preferences
   const [existingPrefs] = await db

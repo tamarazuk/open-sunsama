@@ -2,8 +2,7 @@
  * Calendar account sync handler
  * Syncs events for a single calendar account
  */
-import type PgBoss from 'pg-boss';
-import { getDb, eq } from '@open-sunsama/database';
+import { eq, type DbClient } from '@open-sunsama/database';
 import { calendarAccounts, calendars } from '@open-sunsama/database/schema';
 import { subDays, addDays, startOfDay, endOfDay } from 'date-fns';
 import {
@@ -33,10 +32,12 @@ const SYNC_DAYS_FUTURE = 30;
  * Process a single calendar account sync job
  */
 export async function processSyncAccount(
-  job: PgBoss.Job<SyncAccountPayload>
+  db: DbClient,
+  payload: SyncAccountPayload,
+  encryptionKey?: string
 ): Promise<void> {
-  const { accountId, userId, provider: providerName } = job.data;
-  const db = getDb();
+  const encKey = encryptionKey || '';
+  const { accountId, userId, provider: providerName } = payload;
 
   console.log(`[Calendar Sync] Starting sync for account ${accountId} (${providerName})`);
 
@@ -53,7 +54,7 @@ export async function processSyncAccount(
 
     if (!account.isActive) {
       console.log(`[Calendar Sync] Account ${accountId} is inactive, skipping`);
-      await updateSyncStatus(accountId, 'idle', null);
+      await updateSyncStatus(db, accountId, 'idle', null);
       return;
     }
 
@@ -69,7 +70,7 @@ export async function processSyncAccount(
 
     if (accountCalendars.length === 0) {
       console.log(`[Calendar Sync] No calendars found for account ${accountId}`);
-      await updateSyncStatus(accountId, 'idle', null);
+      await updateSyncStatus(db, accountId, 'idle', null);
       return;
     }
 
@@ -87,6 +88,7 @@ export async function processSyncAccount(
     if (providerName === 'icloud') {
       // Handle iCloud (CalDAV) sync
       const result = await syncICloudAccount(
+        encKey,
         {
           email: account.email,
           caldavPasswordEncrypted: account.caldavPasswordEncrypted,
@@ -106,6 +108,8 @@ export async function processSyncAccount(
 
       // Refresh tokens if needed
       const accessToken = await refreshTokensIfNeeded(
+        db,
+        encKey,
         {
           id: accountId,
           provider: providerName,
@@ -118,6 +122,7 @@ export async function processSyncAccount(
 
       // Sync events
       const result = await syncOAuthAccount(
+        db,
         accessToken,
         provider,
         accountCalendars,
@@ -129,16 +134,17 @@ export async function processSyncAccount(
     }
 
     // Delete removed events
-    await deleteRemovedEvents(userId, deleted);
+    await deleteRemovedEvents(db, userId, deleted);
 
     // Upsert synced events
-    await upsertEvents(userId, events, accountCalendars);
+    await upsertEvents(db, userId, events, accountCalendars);
 
     // Update sync status
-    await updateSyncStatus(accountId, 'idle', nextSyncToken);
+    await updateSyncStatus(db, accountId, 'idle', nextSyncToken);
 
-    // Publish sync event via WebSocket
-    publishSyncEvent(userId, accountId, events.length, deleted.length);
+    // TODO: publishSyncEvent needs WEBSOCKET_DO namespace from env
+    // For now, log the sync completion. The DO namespace will be passed from queue handler.
+    console.log(`[Calendar Sync] Sync event: ${events.length} events, ${deleted.length} deleted`);
 
     console.log(
       `[Calendar Sync] Completed sync for account ${accountId}: ${events.length} events, ${deleted.length} deleted`
@@ -148,6 +154,6 @@ export async function processSyncAccount(
     console.error(`[Calendar Sync] Error syncing account ${accountId}:`, error);
 
     // Update sync status with error
-    await updateSyncStatus(accountId, 'error', null, errorMessage);
+    await updateSyncStatus(db, accountId, 'error', null, errorMessage);
   }
 }

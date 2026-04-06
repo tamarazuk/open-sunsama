@@ -84,7 +84,7 @@ export const errorHandler: ErrorHandler = (err, c: Context) => {
   }
 
   // Handle unknown errors
-  const isProduction = process.env.NODE_ENV === 'production';
+  const isProduction = c.env?.NODE_ENV === 'production';
   
   return c.json(
     {
